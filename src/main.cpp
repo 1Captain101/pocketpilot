@@ -3426,7 +3426,11 @@ static const char *voiceDirName() { if (!voiceScanned) voiceScan(); return voice
 // is freed first, so it works with a small, fragmented heap.
 // A missing clip is skipped: if one clip exists, it still plays.
 // voiceErr: 1 not found, 2 open failed, 3 bad size, 4 no memory, 5 read failed.
-static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr) {
+// f1/f2 are a complete shorter phrase to use if the full prompt will not fit
+// in free RAM. The old code dropped the last clip instead, which cut sentences
+// off after words like "then" or "for".
+static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr,
+                      const char *f1 = nullptr, const char *f2 = nullptr) {
   voiceErr[0] = 0;
   if (!voiceOn || !sdOk) return false;
   if (M5Cardputer.Speaker.isPlaying()) return false;
@@ -3510,13 +3514,12 @@ static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, 
   }
   size_t gap = (size_t)(rate / 7);
   uint8_t *buf = (uint8_t *)malloc(total);
-  // A fragmented heap can refuse the full prompt. Say a shorter prompt (the
-  // first clips) instead of no voice at all.
-  while (!buf && used > 1) {
-    used--;
-    total = 0;
-    for (int i = 0; i < used; i++) total += (i > 0 ? gap : 0) + lens[i];
-    buf = (uint8_t *)malloc(total);
+  if (!buf && f1) {
+    // Not enough free RAM for the full prompt: play a complete shorter phrase
+    // (then, if needed, just the final action), never half a sentence.
+    closePack();
+    const char *nf = (f2 && f1 != f2) ? f2 : nullptr;
+    return voicePlay(f1, f2, nullptr, nullptr, nf, nullptr);
   }
   if (!buf) {
     closePack();
@@ -3653,7 +3656,7 @@ static void voiceEtaTick(const NavResult &nav) {
   char nm[8];
   voiceEtaClip(m, nm, sizeof(nm));
   if (!voiceHasClip("a_eta") || !voiceHasClip(nm)) { voiceEtaNext = -1; return; }
-  if (voicePlay("a_eta", nm)) {
+  if (voicePlay("a_eta", nm, nullptr, nullptr, "a_eta", nullptr)) {
     voiceEtaNext = -1;  // one time only
   } else if (voiceErr[0]) {
     voiceEtaNext = -1;
@@ -3702,7 +3705,7 @@ static void voiceTick(const NavResult &nav) {
       voiceBucket(nav.remainM, &dc, &fc);
       bool played;
       // "Go straight for 400 yards." (falls back to plain "Go straight".)
-      if (hasStraight && fc && nav.remainM > 45.0 && voiceHasClip(fc)) played = voicePlay(base, fc);
+      if (hasStraight && fc && nav.remainM > 45.0 && voiceHasClip(fc)) played = voicePlay(base, fc, nullptr, nullptr, base, nullptr);
       else played = voicePlay(base, nullptr);
       if (played) {
         voiceLastKind = NAV_STRAIGHT; voiceLastBucket = 0; voiceLastTurn = nav.turnId; voiceLastMs = now;
@@ -3771,13 +3774,13 @@ static void voiceTick(const NavResult &nav) {
     // At the turn: "Turn right. Now." for every mode.
     played = voicePlay(act, "d_now");
   } else if (intro) {
-    played = voicePlay("a_straight", fclip, "a_then", act);
+    played = voicePlay("a_straight", fclip, "a_then", act, dclip, act);
   } else if (then) {
     // Close double turn: "In 200 yards, turn left, then turn right."
-    played = voicePlay(dclip, act, "a_then", act2);
+    played = voicePlay(dclip, act, "a_then", act2, dclip, act);
   } else if (walkCycle && bucket <= 5 && nav.junction && voiceHasClip("a_next_junction")) {
     // Walking and cycling: name the junction so it is easy to follow.
-    played = voicePlay(dclip, "a_next_junction", act);
+    played = voicePlay(dclip, "a_next_junction", act, nullptr, dclip, act);
   } else {
     played = voicePlay(dclip, act);
   }
