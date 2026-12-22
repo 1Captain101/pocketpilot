@@ -336,7 +336,7 @@ static int wptSel = 0, savedSel = 0, coordMode = 0, coordField = 0;
 static bool savedRenaming = false;
 static char savedRenameBuf[32] = "";
 static char coordLatStr[24] = "", coordLonStr[24] = "";
-struct RoutePt { float lat, lon; uint8_t xing; };  // xing=1: real junction node (not a bend point)
+struct RoutePt { float lat, lon; uint8_t xing, cls; };  // xing=1: real junction node; cls: road class of the edge into this point
 static std::vector<RoutePt> activeRoute;
 static double activeRouteKm = 0.0, lastRouteLat = 1e9, lastRouteLon = 1e9;
 // Trip data for the arrival summary (distance and moving time from GPS).
@@ -702,6 +702,48 @@ static int etaMinutes(double meters) {
   if (meters < 0) meters = 0;
   return (int)ceil(meters / 1000.0 / etaSpeedKmh() * 60.0);
 }
+
+// Typical UK driving speeds per road class. The road packs store the class
+// but no speed limit, so these are class estimates, not local limits.
+static float carClassSpeedKmh(int cls) {
+  float mph;
+  switch (cls) {
+    case 1: mph = 70.0f; break;   // motorway / trunk
+    case 2: mph = 50.0f; break;   // main road (A/B road)
+    case 3: mph = 30.0f; break;   // local street
+    default: mph = 35.0f; break;  // unknown class / direct line
+  }
+  return mph * 1.60934f;
+}
+
+// ETA for the route left after the matched segment. Walk and cycle use the
+// fixed mode speed; drive uses distance and road-class speed for each piece.
+static int routeEtaMinutes(int fromSeg, double pLat, double pLon) {
+  int n = (int)activeRoute.size();
+  if (fromSeg >= n - 1) return 1;
+  if (etaMode != 2) {
+    double rem = geo::distM(pLat, pLon, activeRoute[fromSeg + 1].lat, activeRoute[fromSeg + 1].lon);
+    for (int i = fromSeg + 1; i + 1 < n; i++)
+      rem += geo::distM(activeRoute[i].lat, activeRoute[i].lon, activeRoute[i + 1].lat, activeRoute[i + 1].lon);
+    return etaMinutes(rem);
+  }
+  double hours = 0;
+  for (int i = fromSeg; i + 1 < n; i++) {
+    double seg = geo::distM(activeRoute[i].lat, activeRoute[i].lon, activeRoute[i + 1].lat, activeRoute[i + 1].lon);
+    if (i == fromSeg) {
+      double done = geo::distM(activeRoute[i].lat, activeRoute[i].lon, pLat, pLon);
+      seg -= done;
+      if (seg < 0) seg = 0;
+    }
+    if (seg <= 0) continue;
+    float sp = carClassSpeedKmh(activeRoute[i + 1].cls);
+    if (sp < 5.0f) sp = 5.0f;
+    hours += (seg / 1000.0) / sp;
+  }
+  int m = (int)ceil(hours * 60.0);
+  if (m < 1) m = 1;
+  return m;
+}
 static void fmtEta(int mins, char *out, int outN) {
   if (mins < 60) snprintf(out, outN, "%dm", mins);
   else if (mins < 600) snprintf(out, outN, "%dh%02dm", mins / 60, mins % 60);
@@ -839,6 +881,9 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
   static uint16_t g_pathBuf[2048];  // 30 km coarse piece can pass many nodes
   static RoadEdge g_eb[16];
   static SnapCand g_gc[32];
+  // Road class of the edge into each search node (forward half, then backward
+  // half for drive). Used for per-road-class car ETA speed. 2 x 3000 bytes.
+  static uint8_t g_cls[6002];
   // No PSRAM: bidirectional search needs two frontiers. Walk/Cycle use both
   // directions of every allowed edge (one-way is ignored), so they need NO
   // reverse table. Drive needs a reverse table for one-way roads.
@@ -1231,6 +1276,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
               float ng = (float)locG[u] + edgeCostM(eb[k].pad, eb[k].distM, etaMode) + fTurn(locParent[u], u, v);
               if (ng < (float)locG[v] && ng < 65534.0f) {
                 locG[v] = (uint16_t)lroundf(ng); locParent[v] = (int16_t)u;
+                g_cls[v] = (uint8_t)roadClass(eb[k].pad);
                 if (locHeapPos[v] < 0) {
                   int kk = hN++; locHeap[kk] = (int16_t)v; locHeapPos[v] = (int16_t)kk; fUp(kk);
                 } else fUp(locHeapPos[v]);
@@ -1240,12 +1286,15 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           if ((++fIter & 31) == 0) { gnss.poll(); if ((fIter & 1023) == 0) delay(1); }
         }
         if (reached >= 0) {
-          out.push_back({(float)sLat, (float)sLon, 0});
+          out.push_back({(float)sLat, (float)sLon, 0, 0});
           int pCnt = 0, cur = reached;
           while (cur >= 0 && pCnt < 2048) { g_pathBuf[pCnt++] = (uint16_t)cur; cur = locParent[cur]; }
-          for (int i = pCnt - 1; i >= 0; i--)
-            out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon, nodeXing(g_pathBuf[i])});
-          out.push_back({(float)gLat, (float)gLon, 0});
+          for (int i = pCnt - 1; i >= 0; i--) {
+            uint8_t c = g_cls[g_pathBuf[i]];
+            out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon, nodeXing(g_pathBuf[i]), c});
+          }
+          uint8_t lastCls = pCnt > 0 ? g_cls[g_pathBuf[0]] : 0;
+          out.push_back({(float)gLat, (float)gLon, 0, lastCls});
           cleanRoutePts(out);
           outM = 0;
           for (size_t oi = 1; oi < out.size(); oi++) outM += geo::distM(out[oi - 1].lat, out[oi - 1].lon, out[oi].lat, out[oi].lon);
@@ -1302,7 +1351,8 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                 float c = edgeCostM(eb[k].pad, eb[k].distM, etaMode);
                 if (c < 1.0f) c = 1.0f;
                 if (c > 65534.0f) c = 65534.0f;
-                revE[pos].from = (uint16_t)u;
+                // u is a local node index (< 3000), so the top 3 bits are free for the road class.
+                revE[pos].from = (uint16_t)(u | ((uint16_t)roadClass(eb[k].pad) << 13));
                 revE[pos].cost = (uint16_t)lroundf(c);
               }
             }
@@ -1475,6 +1525,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                 float ng = (float)locG[u] + edgeCostM(eb[i].pad, eb[i].distM, etaMode) + turnExtra(locParent[u], u, v);
                 if (ng < (float)locG[v] && ng < 65534.0f) {
                   locG[v] = (uint16_t)lroundf(ng); locParent[v] = (int16_t)u;
+                  g_cls[v] = (uint8_t)roadClass(eb[i].pad);
                   if (locHeapPos[v] == -1) hPushNew(0, v); else hUp(0, locHeapPos[v]);
                   considerMeet(v);
                 }
@@ -1482,11 +1533,12 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
             }
           } else if (etaMode == 2) {
             for (uint32_t ri = revOff[u]; ri < revOff[u + 1]; ri++) {
-              int p = (int)revE[ri].from;
+              int p = (int)(revE[ri].from & 0x1FFF);
               if (p < 0 || locHeapPosB[p] == -2) continue;
               float ng = (float)locGB[u] + (float)revE[ri].cost + turnExtra(p, u, locParentB[u]);
               if (ng < (float)locGB[p] && ng < 65534.0f) {
                 locGB[p] = (uint16_t)lroundf(ng); locParentB[p] = (int16_t)u;
+                g_cls[nLoc + p] = (uint8_t)(revE[ri].from >> 13);
                 if (locHeapPosB[p] == -1) hPushNew(1, p); else hUp(1, locHeapPosB[p]);
                 considerMeet(p);
               }
@@ -1523,19 +1575,21 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       if (ok && meetNode < 0) {
         // Drive forward-only search already built the route in out.
       } else if (ok) {
-        out.push_back({(float)sLat, (float)sLon, 0});
+        out.push_back({(float)sLat, (float)sLon, 0, 0});
         int pCnt = 0, cur = meetNode;
         while (cur >= 0 && pCnt < 2048) {
           g_pathBuf[pCnt++] = (uint16_t)cur;
           cur = locParent[cur];
         }
         for (int i = pCnt - 1; i >= 0; i--)
-          out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon, (uint8_t)(locNodes[g_pathBuf[i]].edgeCnt > 2 ? 1 : 0)});
+          out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon,
+                         (uint8_t)(locNodes[g_pathBuf[i]].edgeCnt > 2 ? 1 : 0), g_cls[g_pathBuf[i]]});
         int lastB = meetNode;
         cur = locParentB[meetNode];
         int bCnt = 0;
         while (cur >= 0 && bCnt < 2048) {
-          out.push_back({locNodes[cur].lat, locNodes[cur].lon, nodeXing(cur)});
+          uint8_t bc = (etaMode == 2) ? g_cls[nLoc + lastB] : 0;
+          out.push_back({locNodes[cur].lat, locNodes[cur].lon, nodeXing(cur), bc});
           lastB = cur; cur = locParentB[cur]; bCnt++;
         }
         // Add the snapped goal point only when the goal segment was reached.
@@ -3053,7 +3107,7 @@ static void drawSettingsView() {
 
 
 enum { NAV_NONE = 0, NAV_STRAIGHT, NAV_SLIGHT_L, NAV_SLIGHT_R, NAV_LEFT, NAV_RIGHT, NAV_SHARP_L, NAV_SHARP_R, NAV_UTURN, NAV_ARRIVE };
-struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; };
+struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; };
 // How close to a junction before saying NOW. Walking needs less distance than driving.
 static double turnNowM() { return etaMode == 0 ? 10.0 : (etaMode == 1 ? 14.0 : 22.0); }
 
@@ -3092,7 +3146,7 @@ static double distToRouteM(double lat, double lon) {
 }
 
 static NavResult computeNav(double curLat, double curLon, bool haveCur) {
-  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false};
+  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false, 1};
   const int n = (int)activeRoute.size();
   if (n < 2) return res;
 
@@ -3134,6 +3188,7 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
   }
   res.totalM = total;
   res.remainM = total - sCur;
+  res.etaMin = routeEtaMinutes(bestI, pLat, pLon);
   if (res.remainM < 12.0) { res.kind = NAV_ARRIVE; res.turnM = res.remainM; return res; }
   // 2. Find the next real junction on the route, and the one after it
   // (for "turn left, then turn right" prompts). Only junction nodes can be
@@ -3633,7 +3688,7 @@ static void voiceEtaTick(const NavResult &nav) {
   double guard = etaMode == 2 ? 90.0 : 25.0;
   if (nav.kind != NAV_STRAIGHT && nav.kind != NAV_NONE && nav.kind != NAV_ARRIVE &&
       nav.turnM < turnNowM() + guard) return;
-  int m = etaMinutes(nav.remainM);
+  int m = nav.etaMin;
   if (m < 1) m = 1;
   char nm[8];
   voiceEtaClip(m, nm, sizeof(nm));
@@ -3841,7 +3896,7 @@ static void drawDirView() {
   view.setFont(&fonts::Font0);
   char rd[20], eb[16], tb[12], line[56];
   fmtDist((float)(nav.remainM / 1000.0), rd);
-  int mins = etaMinutes(nav.remainM);
+  int mins = nav.etaMin;
   fmtEta(mins, eb, sizeof(eb));
   bool hc = localClockPlus(mins, tb, sizeof(tb));
   if (hc) snprintf(line, sizeof(line), "%s left  %s  %s", rd, eb, tb);
@@ -5167,7 +5222,8 @@ static void handleKeys() {
           case 'e': case 'E': {
             etaMode = (etaMode + 1) % 3;
             char t[48];
-            if (ukUnits) snprintf(t, sizeof(t), "Mode: %s (%.0f mph)", ETA_NAMES[etaMode], ETA_MPH[etaMode]);
+            if (etaMode == 2) snprintf(t, sizeof(t), "Mode: Drive (road class speeds)");
+            else if (ukUnits) snprintf(t, sizeof(t), "Mode: %s (%.0f mph)", ETA_NAMES[etaMode], ETA_MPH[etaMode]);
             else snprintf(t, sizeof(t), "Mode: %s (%.0fkm/h)", ETA_NAMES[etaMode], ETA_KMH_METRIC[etaMode]);
             saveSettings();
             // Different travel modes use different roads/costs. Wait 800 ms
