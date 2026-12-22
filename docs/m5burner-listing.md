@@ -35,6 +35,8 @@ The merged image is only for WebBurner, M5Burner, and full-chip flashing. M5Laun
 
 **Hardware:** M5Stack Cardputer ADV with the Cap LoRa-1262 GNSS cap, a FAT32 microSD card, and a 2.4 GHz WiFi network for the Sync download step.
 
+**Extra files:** The firmware here is the main O-NAV app only. Download `O-NAV-Sync.bin` and `voice.pak` from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0
+
 **First start:**
 1. Copy `voice.pak` to `/map/voice.pak` on the SD card.
 2. Install and run O-NAV-Sync. Download map tiles, places, and roads for your area.
