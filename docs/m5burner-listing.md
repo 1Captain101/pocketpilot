@@ -49,7 +49,7 @@ O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offl
 - Auto-sleep, dim wake before a manoeuvre, and pocket double-tap to repeat the prompt
 - Companion O-NAV-Sync app downloads map tiles, places, and roads over WiFi to the same SD card
 
-**Hardware:** M5Stack Cardputer ADV with the Cap LoRa-1262 GNSS cap, a FAT32 microSD card, and a 2.4 GHz WiFi network for the Sync download step.
+**Hardware:** M5Stack Cardputer ADV, the **M5Stack Cap LoRa-1262 GNSS cap (required for live GPS, routing, and voice guidance)**, a FAT32 microSD card, and a 2.4 GHz WiFi network for the Sync download step. Without the Cap LoRa-1262, the map, search, and saved places still work, but there is no live position, routing, or voice guidance. O-NAV does not navigate without the GPS cap.
 
 **Extra files:** This download is the main O-NAV app only. Download `O-NAV-Sync.bin` and `voice.pak` from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0).
 
@@ -150,7 +150,7 @@ O-NAV-Sync is the companion app for O-NAVIGATION PocketPilot. It downloads map t
 - Roads for routing: 1–3 km for detailed streets, 10–50 km for main roads
 - Saves everything to `/map` on the SD card for O-NAV to use at once
 
-**Hardware:** M5Stack Cardputer ADV, a FAT32 microSD card, and a 2.4 GHz WiFi network with internet access.
+**Hardware:** M5Stack Cardputer ADV, a FAT32 microSD card, and a 2.4 GHz WiFi network with internet access. The Cap LoRa-1262 GNSS cap is not needed unless you choose **Use my location (GPS)** as the map centre. You can also type coordinates or use a Sync point without the cap.
 
 **First start:**
 1. Copy `voice.pak` to `/map/voice.pak` on the SD card.

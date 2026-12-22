@@ -72,13 +72,13 @@ O-NAV-Sync is the companion app that downloads map tiles, places, and roads over
 
 ## Hardware
 
-| Part | Notes |
-|---|---|
-| **M5Stack Cardputer ADV** | ESP32-S3, built-in keyboard, screen, speaker, IMU |
-| **M5Stack Cap LoRa-1262** | GNSS module (ATGM336H / AT6668) |
-| **microSD card** | FAT32. Map data lives here. |
+| Part | Needed? | Notes |
+|---|---|---|
+| **M5Stack Cardputer ADV** | Required | ESP32-S3, built-in keyboard, screen, speaker, IMU. |
+| **M5Stack Cap LoRa-1262** | **Required for live GPS, routing, and voice guidance** | GNSS module (ATGM336H / AT6668). This is the GPS cap. O-NAV does not navigate without it. |
+| **microSD card** | Required | FAT32. Map data lives here. |
 
-Without the Cap, the map, search, and saved places still work. You just get no live position fix.
+**Without the Cap LoRa-1262 GNSS cap, O-NAV has no live position fix, no routing, and no voice guidance.** You can still browse the map, search places, and open saved places if the map data is on the SD card. You need the cap for turn-by-turn navigation.
 
 ---
 
