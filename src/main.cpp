@@ -3373,15 +3373,25 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     // Walk straight across a main road (class 2) at a 4-way node.
     bool crossHere = (etaMode == 0 && j2 == j && (xj & 4) && k == NAV_NONE &&
                       inCls != 2 && outCls != 2 && inCls > 0 && outCls > 0);
-    if (k != NAV_NONE || crossHere) {
+    // Walk straight from a street into a path, or from a path onto a street.
+    // This catches an entrance that is straight ahead (no bearing change), so
+    // an obscure park or estate cut-through still gets a spoken cue.
+    uint8_t straightCtx = CTX_NONE;
+    if (etaMode == 0 && k == NAV_NONE && !crossHere) {
+      if (inCls >= 2 && inCls != 5 && outCls == 5) straightCtx = CTX_ENTER_PATH;
+      else if (inCls == 5 && outCls > 0 && outCls != 5) straightCtx = CTX_TO_ROAD;
+    }
+    bool ctxManoeuvre = crossHere || straightCtx != CTX_NONE;
+    if (k != NAV_NONE || ctxManoeuvre) {
       uint8_t ctx = CTX_NONE;
       if (etaMode == 0) {
         if (crossHere) ctx = CTX_CROSS;
+        else if (straightCtx != CTX_NONE) ctx = straightCtx;
         else if (inCls == 5 && outCls == 5 && (k == NAV_SLIGHT_L || k == NAV_SLIGHT_R) && xj) ctx = CTX_FORK;
         else if (inCls >= 2 && inCls != 5 && outCls == 5) ctx = CTX_ENTER_PATH;
         else if (inCls == 5 && outCls > 0 && outCls != 5) ctx = CTX_TO_ROAD;
       }
-      int kk = crossHere ? NAV_STRAIGHT : k;
+      int kk = (crossHere || straightCtx != CTX_NONE) ? NAV_STRAIGHT : k;
       if (res.kind == NAV_NONE) {
         int bk = -1, bkind = NAV_NONE; double bToJ = 0.0;
         if (!crossHere && xj && leadBend(j, k, bk, bkind, bToJ)) {
@@ -3876,7 +3886,8 @@ static void voiceTick(const NavResult &nav) {
   if (!voiceOn) return;
   uint32_t now = millis();
   int kind = nav.kind;
-  bool isCross = (kind == NAV_STRAIGHT && nav.ctx == CTX_CROSS);
+  // A straight instruction with a context (cross, straight into/out of a path).
+  bool ctxNav = (kind == NAV_STRAIGHT && nav.ctx != CTX_NONE);
   if (kind == NAV_NONE) { voiceLastKind = kind; return; }
   if (kind == NAV_ARRIVE) {
     voiceAlmost = false;
@@ -3892,7 +3903,7 @@ static void voiceTick(const NavResult &nav) {
   // One gentle warning just before the end, once the last turn is done.
   double warnM = etaMode == 0 ? 70.0 : (etaMode == 1 ? 140.0 : 300.0);
   if (nav.remainM > warnM + 200.0) voiceAlmost = false;
-  if (kind == NAV_STRAIGHT && !isCross && !voiceAlmost && nav.remainM <= warnM && nav.remainM > 12.0) {
+  if (kind == NAV_STRAIGHT && !ctxNav && !voiceAlmost && nav.remainM <= warnM && nav.remainM > 12.0) {
     if (now - voiceLastMs >= 1500) {
       const char *c = voiceHasClip("a_almost") ? "a_almost"
                       : (destSide < 0 ? "a_dest_left" : (destSide > 0 ? "a_dest_right" : "a_arrive"));
@@ -3904,7 +3915,7 @@ static void voiceTick(const NavResult &nav) {
       }
     }
   }
-  if (kind == NAV_STRAIGHT && !isCross) {
+  if (kind == NAV_STRAIGHT && !ctxNav) {
     bool newTurn = (voiceLastKind != NAV_STRAIGHT) || (nav.turnId != voiceLastTurn);
     if (newTurn) {
       if (now - voiceLastMs < 1500) return;
@@ -3928,8 +3939,13 @@ static void voiceTick(const NavResult &nav) {
     }
     return;
   }
-  const char *act = isCross ? (voiceHasClip("c_cross") ? "c_cross" : "a_straight")
-                            : voiceActionClip(kind, nav.ctx);
+  const char *act;
+  if (kind == NAV_STRAIGHT) {
+    if (nav.ctx == CTX_ENTER_PATH) act = voiceHasClip("c_footpath") ? "c_footpath" : "a_straight";
+    else if (nav.ctx == CTX_TO_ROAD) act = voiceHasClip("c_to_road") ? "c_to_road" : "a_straight";
+    else if (nav.ctx == CTX_CROSS) act = voiceHasClip("c_cross") ? "c_cross" : "a_straight";
+    else act = "a_straight";
+  } else act = voiceActionClip(kind, nav.ctx);
   if (!act) return;
   double d = nav.turnM;
   if (d > 20000.0) {
@@ -3983,7 +3999,7 @@ static void voiceTick(const NavResult &nav) {
   // the previous turn, then normal ">In 400 yards, turn left" updates follow.
   bool intro = newTurn && bucket >= 2 && fclip && voiceHasClip(fclip) &&
                voiceHasClip("a_straight") && voiceHasClip("a_then") &&
-               !then && !isCross && nav.ctx != CTX_TO_ROAD;
+               !then && !ctxNav && nav.ctx != CTX_TO_ROAD;
   if (!newTurn && !closer && !(remind && bucket >= 1)) return;
   if (now - voiceLastMs < 1500) return;
   bool walkCycle = etaMode != 2;
@@ -3996,11 +4012,11 @@ static void voiceTick(const NavResult &nav) {
   } else if (then) {
     // Close double turn: "In 200 yards, turn left, then turn right."
     played = voicePlay(dclip, act, "a_then", act2, dclip, act);
-  } else if (nav.enterPath && voiceHasClip("a_then") && (voiceHasClip("c_footpath") || voiceHasClip("a_straight"))) {
+  } else if (!ctxNav && nav.enterPath && voiceHasClip("a_then") && (voiceHasClip("c_footpath") || voiceHasClip("a_straight"))) {
     // Entering a path: "Turn right, then take the footpath."
     const char *pc = voiceHasClip("c_footpath") ? "c_footpath" : "a_straight";
     played = voicePlay(dclip, act, "a_then", pc, dclip, act);
-  } else if (nav.ctx == CTX_TO_ROAD && voiceHasClip("c_to_road") && voiceHasClip("a_then")) {
+  } else if (!ctxNav && nav.ctx == CTX_TO_ROAD && voiceHasClip("c_to_road") && voiceHasClip("a_then")) {
     // Leaving a path for a street: "In 50 yards, follow the path to the road,
     // then turn right." Far prompts drop the distance so the 4-clip buffer
     // limit is never exceeded.
@@ -4050,6 +4066,8 @@ static void drawDirView() {
     default: msg = "Go straight"; break;
   }
   if (nav.ctx == CTX_CROSS) msg = "Cross road";
+  else if (nav.kind == NAV_STRAIGHT && nav.ctx == CTX_ENTER_PATH) msg = "Take footpath";
+  else if (nav.kind == NAV_STRAIGHT && nav.ctx == CTX_TO_ROAD) msg = "Path to road";
   uint16_t iconCol = (nav.kind == NAV_ARRIVE) ? C_HOME : (nav.kind == NAV_STRAIGHT ? fg : accent);
   uint16_t msgCol = (nav.kind == NAV_ARRIVE) ? C_HOME : (nav.kind == NAV_STRAIGHT ? fg : accent);
 
@@ -5736,7 +5754,9 @@ void loop() {
     static bool offWarned = false;
     // Wider off-route limit for noisy city GPS, and no checks just after a
     // new plan (the start position may be from before the slow calculation).
-    double limitM = etaMode == 0 ? 55.0 : (etaMode == 1 ? 60.0 : 50.0);
+    // Walk uses a tighter limit (35 m) so a missed hidden path entrance is
+    // reported sooner; the 5 s wait and good-fix gate still reject GPS jumps.
+    double limitM = etaMode == 0 ? 35.0 : (etaMode == 1 ? 60.0 : 50.0);
     // Ignore a poor-accuracy fix for rerouting; wait for a better fix.
     bool goodFix = gnss.fix.hdop <= 5.0f || gnss.fix.hdop > 50.0f;
     bool canReplan = motion.gpsFresh();  // do not replan from dead reckoning
