@@ -3994,6 +3994,17 @@ static void voiceTick(const NavResult &nav) {
     voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
     return;
   }
+  // Walk mode, close turn (under 35 m): never say "In 50 yards", because it
+  // can appear right after the last turn. Chain it as "<action>, then
+  // <next>" with no distance, or wait for the "Now" prompt at 12 m.
+  if (etaMode == 0 && newTurn && bucket == 1 && d < voiceThenM()) {
+    if (!then) return;
+    if (now - voiceLastMs < 1500) return;
+    bool np = voicePlay(act, "a_then", act2, nullptr, act, act2);
+    if (!np) { if (voiceErr[0]) showToast(voiceErr); return; }
+    voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
+    return;
+  }
   // First time we see a turn far enough away: "Go straight for 800 yards,
   // then turn left." This is the Google/Apple style opening prompt after
   // the previous turn, then normal ">In 400 yards, turn left" updates follow.
