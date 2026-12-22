@@ -5783,9 +5783,12 @@ void loop() {
     static bool offWarned = false;
     // Wider off-route limit for noisy city GPS, and no checks just after a
     // new plan (the start position may be from before the slow calculation).
-    // Walk uses a tighter limit (35 m) so a missed hidden path entrance is
-    // reported sooner; the 5 s wait and good-fix gate still reject GPS jumps.
+    // Walk uses a tighter limit (35 m) and a shorter wait/cooldown so a
+    // missed hidden path entrance is reported sooner; the good-fix gate
+    // still rejects GPS jumps.
     double limitM = etaMode == 0 ? 35.0 : (etaMode == 1 ? 60.0 : 50.0);
+    uint32_t confirmMs = etaMode == 0 ? 3000u : 5000u;
+    uint32_t replanGapMs = etaMode == 0 ? 10000u : 15000u;
     // Ignore a poor-accuracy fix for rerouting; wait for a better fix.
     bool goodFix = gnss.fix.hdop <= 5.0f || gnss.fix.hdop > 50.0f;
     bool canReplan = motion.gpsFresh();  // do not replan from dead reckoning
@@ -5800,7 +5803,7 @@ void loop() {
           if (voicePlay("a_offroute", nullptr)) { voiceLastMs = now; offWarned = true; }
         }
       }
-      if (now - offSinceMs > 5000 && now - lastReplanMs > 15000) {
+      if (now - offSinceMs > confirmMs && now - lastReplanMs > replanGapMs) {
         offSinceMs = 0; offWarned = false;
         bool wasStreet = activeRouteIsStreet;
         showToast("Rerouting...");
