@@ -44,7 +44,7 @@ Walk, cycle, or drive with spoken turn-by-turn prompts in your pocket. The scree
 - **Walk-friendly prompts:** path forks, park and estate path entries, road crossings, short-leg chaining, and no false turns on smooth curves.
 - **Live heading and speed** from GPS plus the built-in motion sensor. Short dead reckoning bridges a brief GPS drop.
 - **Sky plot and info pages** with satellites, signal strength, altitude, speed, heading, battery, and SD status.
-- **Companion Sync firmware** (`O-NAV-Sync.bin`) for WiFi map and point sync.
+- **Companion Sync firmware** (`O-NAV-Sync.bin`) that downloads map tiles, places, and roads over WiFi to the SD card.
 - **Dark interface with a bright yellow accent.** Night mode switches automatically at sunset and sunrise.
 - **English firmware.**
 
@@ -108,15 +108,14 @@ SD root/
     ├── places.idx
     ├── places.geo             ← Near me list
     ├── roads_hi.bin           ← detailed streets
-    ├── roads_lo.bin           ← major roads
-    └── presets.txt            ← optional number-key places
+    └── roads_lo.bin           ← major roads
 ```
 
 Road files for your area can be built from an OpenStreetMap extract with `tools/build_pack_uk.py`. See that script for the file layout. The map providers' terms apply to tiles: download them yourself for personal offline use, and do not publish them.
 
 ### 3. Go outside and get a fix
 
-Satellite signals do not pass through roofs or walls. For the first fix, go outside or stand at a window with the Cap facing the sky. Wait 1–5 minutes. Once the top bar shows a fix, press **Space** to route to the map crosshair, or use **Near me** / **Go to**.
+Satellite signals do not pass through roofs or walls. For the first fix, go outside or stand at a window with the Cap facing the sky. Wait 1–5 minutes. Once the top bar shows a fix, pan the map and press **Space** to route to the crosshair, or press **2** for Near me / **3** for Go to.
 
 ---
 
@@ -141,28 +140,33 @@ Put the Cardputer in a pocket or bag and let it talk to you.
 
 | Key | Action |
 |---|---|
-| `;` `.` `,` `/` | Pan the map |
-| `=` / `-` | Zoom in / out |
-| `Enter` | Follow my position |
-| `F` | Recentre on me |
-| `Space` | Route to the map crosshair and start guidance |
-| `R` | Direction mode (turn-by-turn screen) |
-| `Tab` | Pages: Map → Home → Settings → Info → Help |
+| `;` `.` `,` `/` | Pan the map (hold to repeat) |
+| `=` / `-` | Zoom in / out. Also returns to the map and turns direction mode off |
+| `Enter` | On the map: open the place menu at the crosshair. On other pages: follow my position |
+| `F` | Where I am (recentre; opens the street map from the globe) |
+| `Space` | On the map, when not following: route to the map crosshair |
+| `R` | Direction mode on / off (turn-by-turn screen) |
+| `0` | World atlas / globe |
+| `1` `2` `3` | Explore / Near me / Go to |
+| `4` `5` `6` | Saved & Recent / Settings / Info |
 | `S` | Search places |
-| `W` | Waypoint and route manager |
+| `G` | Route Home and start guidance |
+| `J` `J` | Set Home. `J` then `Del` deletes it |
+| `K` `K` | Set Work. `K` then `Del` deletes it |
 | `E` | Travel mode: Walk / Cycle / Drive |
 | `U` | Units: UK or Metric |
 | `V` | Voice on / off |
 | `M` | Volume |
+| `T` | Trail on / off |
 | `P` | Save a sync point for the Sync app |
-| `J` `J` | Set Home. `J` then `Del` deletes it |
-| `K` `K` | Set Work. `K` then `Del` deletes it |
 | `B` | Brightness |
 | `N` | Night mode: day / night / auto |
 | `D` | Auto-sleep time |
 | `C` | Clear track, search pin, and route |
 | `H` | Help |
-| `Go` button | Press 1: Home, 2: Work, 3+: saved places |
+| `Del` | Back from a page or list. In a list, deletes the selected item |
+| `Tab` | Cancel / go back in a list or input box (Search, Go to, Saved, coordinate input). It does not switch main pages |
+| `Go` button | Press 1: Home, 2: Work, 3 and up: saved places in order. Works with the screen off |
 
 ---
 
