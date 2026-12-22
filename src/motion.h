@@ -1,0 +1,71 @@
+#pragma once
+// IMU + GPS fusion for O-NAV (M5Stack Cardputer ADV, BMI270 6-axis IMU).
+// Small state only: no large buffers.
+#include <Arduino.h>
+#include "gnss.h"
+
+class MotionFusion {
+ public:
+  // Call once in setup() after M5Cardputer.begin().
+  void begin();
+  // Call every loop after gnss.poll().
+  void update(uint32_t nowMs, const GnssFix &fix);
+
+  bool imuOk() const { return imuOk_; }
+  bool haveHeading() const { return headingValid_; }
+  bool gpsFresh() const { return gpsFresh_; }
+  bool deadReckoning() const { return drActive_; }
+  // A usable position estimate: fresh GPS or short-term dead reckoning.
+  bool live() const { return gpsFresh_ || drActive_; }
+  // Last position exists (including stale after the dead-reckoning window).
+  bool poseValid() const { return poseValid_; }
+  bool stationary() const { return still_; }
+
+  double lat() const { return lat_; }
+  double lon() const { return lon_; }
+  float speedKmh() const { return speedKmh_; }
+  float headingDeg() const { return headingDeg_; }
+  float turnRateDps() const { return turnRateDps_; }
+  float altitude() const { return alt_; }
+  float hdop() const { return hdop_; }
+  uint32_t fixAgeMs() const { return fixAgeMs_; }
+
+ private:
+  bool imuOk_ = false;
+  bool poseValid_ = false;
+  bool gpsFresh_ = false;
+  bool drActive_ = false;
+  bool headingValid_ = false;
+
+  double lat_ = 0, lon_ = 0;
+  float speedKmh_ = 0;
+  float headingDeg_ = 0;    // 0 = north, clockwise
+  float turnRateDps_ = 0;   // clockwise positive deg/s
+  float alt_ = 0, hdop_ = 99;
+  uint32_t fixAgeMs_ = 999999;
+  uint32_t lastGpsMs_ = 0;
+  uint32_t lastFixSeenMs_ = 0;
+  uint32_t lastImuMs_ = 0;
+  uint32_t lastUpdateUs_ = 0;
+
+  // Gravity vector in device frame (unit, points up), low-pass filtered.
+  float upx_ = 0, upy_ = 0, upz_ = 1;
+  bool upInit_ = false;
+  // Gyro bias in device frame, deg/s.
+  float bx_ = 0, by_ = 0, bz_ = 0;
+  bool biasReady_ = false;
+  int biasSamples_ = 0;
+  // Stationary detection.
+  bool still_ = false;
+  float stillMs_ = 0;
+  float accelDev_ = 0;
+  // Short-term dead reckoning window.
+  uint32_t drStartMs_ = 0;
+  // Gyro yaw sign relative to compass heading (auto-corrected with GPS COG).
+  int yawSign_ = -1;
+  int signVotes_ = 0;
+  float lastGpsCourse_ = -1;
+  float gyroSinceGps_ = 0;
+  float lastRawSpeed_ = 0;
+  bool haveRawSpeed_ = false;
+};

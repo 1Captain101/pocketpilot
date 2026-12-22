@@ -1,0 +1,13 @@
+.pio/
+.vscode/
+__pycache__/
+tools/map/
+tools/map_pack/
+tools/cache/
+map/
+map_pack/
+cache/
+*.bin
+!firmware/*.bin
+tools/venv/
+.freebuff/
