@@ -50,8 +50,8 @@
     <path d="M118 70 C142 62 164 74 186 34 C198 16 220 22 238 16" fill="none" stroke="#2b5d45" stroke-width="4" stroke-linecap="round"/>
     <!-- generic labels only -->
     <g font-family="DejaVu Sans, Arial, sans-serif" font-size="4.6" font-weight="700" fill="#627994">
-      <text x="20" y="51">HIGH STREET</text>
-      <text x="176" y="22" fill="#52dea4">CITY PARK</text>
+      <text x="8" y="51">HIGH STREET</text>
+      <text x="204" y="22" fill="#52dea4">CITY PARK</text>
     </g>
     <!-- route: dark casing + bright green line, as in drawMapView -->
     <path d="M22 118 C34 104 40 80 52 55 H96 C120 55 126 58 140 46 C156 32 162 30 184 26" fill="none" stroke="#000000" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"/>
