@@ -99,7 +99,7 @@ Sync is a small firmware that runs on the Cardputer. It saves the map files to t
 2. On the Cardputer: **Launcher → SD → `O-NAV-Sync.bin` → Install**.
 3. Start **O-NAV Sync**.
 4. Press **4** for **WiFi setup**. Scan, pick your 2.4 GHz network, type the password, and connect.
-5. Press **1** for **Map tiles**. Pick the centre (use your GPS location outdoors, or type coordinates). Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
+5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (saved with **P** in O-NAV), **Use my location (GPS)**, or **Type lat, lon**. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
 6. Press **2** for **Places for an area**. Choose 1–10 km around your centre. This fills search and Near me.
 7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets. Larger areas (10–50 km) save main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
 8. Wait for the "saved" message. Press **Enter** or **Tab** to go back.
@@ -183,6 +183,23 @@ Put the Cardputer in a pocket or bag and let it talk to you.
 
 ---
 
+## Save a place (and reuse it with Go)
+
+One key does two jobs. The **Sync point** is both a saved place and the map download centre.
+
+1. To save where you are: press **F** to follow your position, then press **P**. The app shows `Sync point 51.xxxx, -0.xxxx` and stores it on the SD card.
+2. To save a place on the map instead: pan the crosshair there, press **Enter**, pick **Sync point**, and press **Enter** again.
+3. The place is saved as **Sync point**. It is written to `/map/sync_point.txt` and `/map/saved.txt`.
+
+What you can do with it:
+- In **O-NAV-Sync**, choose **Map app point** as the centre for tiles, places, or roads.
+- On the Cardputer from any screen (even with the screen off), press the **Go** button quickly: **1 press = route Home**, **2 presses = route Work**, **3 presses = route Sync point**. More saved places, if present, follow after that in order.
+- It also appears in **Saved & Recent** (press **4**) and in **Go to** (press **3**).
+
+To change it, save a new Sync point with **P**. The old Sync point is replaced.
+
+---
+
 ## Controls
 
 | Key | Action |
@@ -205,7 +222,7 @@ Put the Cardputer in a pocket or bag and let it talk to you.
 | `V` | Voice on / off |
 | `M` | Volume |
 | `T` | Trail on / off |
-| `P` | Save a sync point for the Sync app |
+| `P` | Save the current place as **Sync point** (used by Sync and by the Go button) |
 | `B` | Brightness |
 | `N` | Night mode: day / night / auto |
 | `D` | Auto-sleep time |
@@ -213,7 +230,7 @@ Put the Cardputer in a pocket or bag and let it talk to you.
 | `H` | Help |
 | `Del` | Back from a page or list. In a list, deletes the selected item |
 | `Tab` | Cancel / go back in a list or input box (Search, Go to, Saved, coordinate input). It does not switch main pages |
-| `Go` button | Press 1: Home, 2: Work, 3 and up: saved places in order. Works with the screen off |
+| `Go` button | Press 1: Home, 2: Work, 3: Sync point (first saved place), 4 and up: more saved places. Works with the screen off |
 
 ---
 
