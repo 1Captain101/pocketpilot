@@ -24,8 +24,8 @@ Walk, cycle, or drive with spoken turn-by-turn prompts in your pocket. The scree
 ## A look at O-NAV
 
 <p align="center">
-  <img src="docs/screen-map.svg" alt="O-NAV map screen with a yellow route" width="49%">
-  <img src="docs/screen-direction.svg" alt="O-NAV direction screen: Take footpath in 50 yd" width="49%">
+  <img src="docs/screen-map.svg" alt="O-NAV map screen with a green route" width="49%">
+  <img src="docs/screen-direction.svg" alt="O-NAV direction screen: Take footpath in 50yd" width="49%">
 </p>
 <p align="center">
   <img src="docs/screen-home.svg" alt="O-NAV home screen: Explore, Near me, Go to" width="49%">
@@ -86,6 +86,9 @@ There are three files. You can download all of them from the **Releases** page, 
 | `O-NAV.bin` | Main app. Maps, search, routing, voice guidance. | SD card (install with M5Launcher) |
 | `O-NAV-Sync.bin` | Map downloader. Gets tiles, places, and roads over WiFi. | SD card (install with M5Launcher) |
 | `voice.pak` | Spoken prompts. | SD card at `/map/voice.pak` |
+| `O-NAV-merged.bin` | Full 0x0 image for WebBurner, M5Burner, or a full-chip flash. Not needed for M5Launcher. | USB flash (WebBurner / M5Burner) |
+
+**WebBurner and M5Launcher OTA:** the catalog upload cover, listing text, and check steps are in [`docs/m5burner-listing.md`](docs/m5burner-listing.md).
 
 **Map data is not included.** You download your own area straight to the SD card with **O-NAV-Sync**. You do not need a computer or Python for this. O-NAV does not download maps itself; Sync is the separate companion firmware that does that job.
 
