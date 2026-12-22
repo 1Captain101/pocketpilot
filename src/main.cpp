@@ -754,7 +754,7 @@ static void fmtEta(int mins, char *out, int outN) {
 
 
 struct LocalNode { float lat, lon; uint32_t origIdx, edgeOff; uint16_t edgeCnt, mask; };
-struct SnapCand { int a, b; float lat, lon, dist; };
+struct SnapCand { int a, b; float lat, lon, dist; uint8_t cls; };
 struct RevEdge { uint16_t from, cost; };  // reverse search neighbor (forward edge from -> current, pre-costed)
 
 // Sort nodes by file index with an explicit stack (no recursion). Keeps the
@@ -852,6 +852,9 @@ static void cleanRoutePts(std::vector<RoutePt> &p) {
       double bcl = geo::distM(b.lat, b.lon, pt.lat, pt.lon);
       double acl = geo::distM(a.lat, a.lon, pt.lat, pt.lon);
       if (abl < 0.5 || bcl < 0.5) { q.pop_back(); continue; }
+      // Keep the point before a road-type change, so the path prompt can see
+      // where the route leaves a street or a footpath.
+      if (b.cls && pt.cls && b.cls != pt.cls) break;
       double cosL = cos(geo::d2r((a.lat + pt.lat) * 0.5));
       double ax = 0, ay = 0;
       double bx = (b.lon - a.lon) * cosL * M, by = ((double)b.lat - a.lat) * M;
@@ -1103,6 +1106,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
     int sA = -1, sB = -1, gA = -1, gB = -1;
     double sLat = lat1, sLon = lon1, best1 = 1e18;
     double gLat = lat2, gLon = lon2, best2 = 1e18;
+    uint8_t gBestCls = 0;
     RoadEdge *eb = g_eb;
     // Walk: keep all allowed goal segments close to the nearest one. A
     // building coordinate can sit closer to a back path than to the front
@@ -1147,9 +1151,9 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           }
           if (chkG) {
             closestPtOnSeg(lat2, lon2, locNodes[i].lat, locNodes[i].lon, locNodes[j].lat, locNodes[j].lon, plat, plon, pd);
-            if (pd < best2) { best2 = pd; gA = i; gB = j; gLat = plat; gLon = plon; }
+            if (pd < best2) { best2 = pd; gA = i; gB = j; gLat = plat; gLon = plon; gBestCls = (uint8_t)roadClass(eb[k].pad); }
             if (multiGoal && pd <= best2 + 20.0) {
-              SnapCand nc = {i, j, (float)plat, (float)plon, (float)pd};
+              SnapCand nc = {i, j, (float)plat, (float)plon, (float)pd, (uint8_t)roadClass(eb[k].pad)};
               if (gcN < 32) gc[gcN++] = nc;
               else {
                 int wi = 0;
@@ -1168,7 +1172,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       int w = 0;
       for (int c = 0; c < gcN; c++) if (gc[c].dist <= best2 + 20.5) gc[w++] = gc[c];
       gcN = w;
-      if (gcN == 0 && gA >= 0) { gc[0] = {gA, gB, (float)gLat, (float)gLon, (float)best2}; gcN = 1; }
+      if (gcN == 0 && gA >= 0) { gc[0] = {gA, gB, (float)gLat, (float)gLon, (float)best2, gBestCls}; gcN = 1; }
     }
 
     if (sA < 0 || best1 > snapMax) routeFailReason = "Start >2.5km road";
@@ -1560,6 +1564,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                 float ng = (float)locGB[u] + edgeCostM(eb[i].pad, eb[i].distM, etaMode) + turnExtra(p, u, locParentB[u]);
                 if (ng < (float)locGB[p] && ng < 65534.0f) {
                   locGB[p] = (uint16_t)lroundf(ng); locParentB[p] = (int16_t)u;
+                  g_cls[nLoc + p] = (uint8_t)roadClass(eb[i].pad);
                   if (locHeapPosB[p] == -1) hPushNew(1, p); else hUp(1, locHeapPosB[p]);
                   considerMeet(p);
                 }
@@ -1590,7 +1595,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         cur = locParentB[meetNode];
         int bCnt = 0;
         while (cur >= 0 && bCnt < 2048) {
-          uint8_t bc = (etaMode == 2) ? g_cls[nLoc + lastB] : 0;
+          uint8_t bc = g_cls[nLoc + cur];
           out.push_back({locNodes[cur].lat, locNodes[cur].lon, nodeXing(cur), bc});
           lastB = cur; cur = locParentB[cur]; bCnt++;
         }
@@ -1606,7 +1611,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
             if (sd < bestSeed) { bestSeed = sd; bestC = c; }
           }
           if (bestC >= 0) {
-            out.push_back({gc[bestC].lat, gc[bestC].lon, 0});
+            out.push_back({gc[bestC].lat, gc[bestC].lon, 0, gc[bestC].cls});
             addedGoal = true;
           }
         }
@@ -3113,7 +3118,7 @@ static void drawSettingsView() {
 
 
 enum { NAV_NONE = 0, NAV_STRAIGHT, NAV_SLIGHT_L, NAV_SLIGHT_R, NAV_LEFT, NAV_RIGHT, NAV_SHARP_L, NAV_SHARP_R, NAV_UTURN, NAV_ARRIVE };
-struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; };
+struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; bool enterPath; };
 // How close to a junction before saying NOW. Walking needs less distance than driving.
 static double turnNowM() { return etaMode == 0 ? 10.0 : (etaMode == 1 ? 14.0 : 22.0); }
 
@@ -3152,7 +3157,7 @@ static double distToRouteM(double lat, double lon) {
 }
 
 static NavResult computeNav(double curLat, double curLon, bool haveCur) {
-  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false, 1};
+  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false, 1, false};
   const int n = (int)activeRoute.size();
   if (n < 2) return res;
 
@@ -3202,6 +3207,11 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
   // instruction. Junctions split over 2-3 nodes a few metres apart are
   // treated as one junction, so one corner gives one instruction.
   auto turnAt = [&](int j, int j2) -> int {
+    // Walking on a footpath: take shallow path forks as Keep left/right,
+    // and keep the wider fork angle. Streets keep the old limits.
+    uint8_t inCls = activeRoute[j].cls;
+    uint8_t outCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
+    bool pathFork = etaMode == 0 && (inCls == 5 || outCls == 5);
     // 15 m before the junction and 15 m after it (to ignore short bits).
     double rem = 15.0, aLat = activeRoute[j].lat, aLon = activeRoute[j].lon;
     for (int k = j; k > 0 && rem > 0; k--) {
@@ -3230,11 +3240,12 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     while (delta > 180) delta -= 360;
     while (delta < -180) delta += 360;
     double a = fabs(delta);
-    // Walk: catch shallower Y-forks as Keep left/right (16-60 deg).
+    // Walk: catch shallower Y-forks as Keep left/right (16-60 deg, 12-72 on a path).
     // Cycle/Drive keep the old 28 deg threshold to avoid noisy prompts.
-    double minTurn = etaMode == 0 ? 16.0 : 28.0;
+    double minTurn = etaMode == 0 ? (pathFork ? 12.0 : 16.0) : 28.0;
+    double slightMax = pathFork ? 72.0 : 60.0;
     if (a < minTurn) return NAV_NONE;
-    if (a < 60.0) return delta > 0 ? NAV_SLIGHT_R : NAV_SLIGHT_L;
+    if (a < slightMax) return delta > 0 ? NAV_SLIGHT_R : NAV_SLIGHT_L;
     if (a < 130.0) return delta > 0 ? NAV_RIGHT : NAV_LEFT;
     if (a < 165.0) return delta > 0 ? NAV_SHARP_R : NAV_SHARP_L;
     return NAV_UTURN;
@@ -3324,6 +3335,9 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
         }
         res.kind = k; res.turnM = s - sCur; res.turnId = j; sFirst = s;
         res.junction = false;
+        uint8_t inCls = activeRoute[j].cls;
+        uint8_t outCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
+        res.enterPath = (etaMode != 2 && outCls == 5 && inCls > 0 && inCls < 5);
         for (int q = j; q <= j2; q++) if (activeRoute[q].xing >= 2) { res.junction = true; break; }
       } else {
         res.nextKind = k; res.nextM = s - sFirst; res.nextId = j;
@@ -3869,8 +3883,10 @@ static void voiceTick(const NavResult &nav) {
     if (!newTurn && bucket > 1) return;
     if (!newTurn && bucket == voiceLastBucket) return;
     if (now - voiceLastMs < 1500) return;
+    bool pathAfter = nav.enterPath && !then && voiceHasClip("a_then") && voiceHasClip("a_straight");
     bool played = (bucket != 0 && then) ? voicePlay(act, "a_then", act2, nullptr, act, act2)
-                                       : voicePlay(act, nullptr);
+                  : (pathAfter ? voicePlay(act, "a_then", "a_straight", nullptr, act, nullptr)
+                               : voicePlay(act, nullptr));
     if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
     voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
     return;
@@ -3892,6 +3908,9 @@ static void voiceTick(const NavResult &nav) {
   } else if (then) {
     // Close double turn: "In 200 yards, turn left, then turn right."
     played = voicePlay(dclip, act, "a_then", act2, dclip, act);
+  } else if (nav.enterPath && voiceHasClip("a_then") && voiceHasClip("a_straight")) {
+    // Entering a path: tell the walker to keep going after the turn.
+    played = voicePlay(dclip, act, "a_then", "a_straight", dclip, act);
   } else if (walkCycle && bucket <= 5 && nav.junction && voiceHasClip("a_next_junction")) {
     // Walking and cycling: name the junction so it is easy to follow.
     played = voicePlay(dclip, "a_next_junction", act, nullptr, dclip, act);
