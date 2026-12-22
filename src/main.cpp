@@ -2473,16 +2473,19 @@ static void drawAtlasView() {
   // Tile-matched palette: exact sea blue and land green as the street tiles,
   // with grey borders and purple labels. Night uses the same dark inversion.
   auto AC = [&](uint16_t c) -> uint16_t { return darkNow ? atlasNightColor(c) : c; };
-  const uint16_t ATLAS_SEA = AC(0x34B7);      // deep teal-blue sea
-  const uint16_t ATLAS_LAND = AC(0xD759);     // soft cream-green land
+  // Colours taken from the map tiles so the atlas blends into the street map:
+  // sea RGB(126,214,234), land RGB(183,238,210), labels RGB(47,48,52), white halo.
+  const uint16_t ATLAS_SEA = AC(0x7EBD);
+  const uint16_t ATLAS_LAND = AC(0xB77A);
   const uint16_t ATLAS_BG = ATLAS_LAND;
-  const uint16_t ATLAS_COAST = AC(0x1AEF);    // dark teal coastline
-  const uint16_t ATLAS_BORDER = AC(0x7BCF);   // misty grey border
+  const uint16_t ATLAS_COAST = AC(0x6E1A);    // soft darker sea edge
+  const uint16_t ATLAS_BORDER = AC(0x8C92);   // light grey border
   const uint16_t ATLAS_LAKE = ATLAS_SEA;
-  const uint16_t ATLAS_CITY_HI = AC(0xDA28);  // major city: muted rose
-  const uint16_t ATLAS_CITY_MID = AC(0xFCA7); // town: warm orange
-  const uint16_t ATLAS_CITY_LO = AC(0x63D2);  // small place: blue-grey
-  const uint16_t ATLAS_LABEL = AC(0x198A);    // dark navy on light land
+  const uint16_t ATLAS_CITY_HI = AC(0x2986);  // dark grey, like the tile labels
+  const uint16_t ATLAS_CITY_MID = AC(0x5B2D);
+  const uint16_t ATLAS_CITY_LO = AC(0x8C92);
+  const uint16_t ATLAS_LABEL = AC(0x2986);    // dark grey text
+  const uint16_t ATLAS_HALO = AC(0xF7BE);     // near-white halo
   view.fillSprite(ATLAS_SEA);
   const int32_t lonR = atlasLonRange(vLevel);
   const int32_t latR = atlasLatRange(vLevel);
@@ -2516,8 +2519,8 @@ static void drawAtlasView() {
       int ty = sy - 4;
       if (ty < 0) ty = 0;
       if (ty > MAP_H - 9) ty = MAP_H - 9;
-      view.fillRect(tx - 1, ty - 1, tw + 2, 9, ATLAS_BG);
-      view.setTextColor(c.rank <= 2 ? ATLAS_CITY_HI : ATLAS_LABEL);
+      view.fillRect(tx - 1, ty - 1, tw + 2, 9, ATLAS_HALO);
+      view.setTextColor(ATLAS_LABEL);
       view.setCursor(tx, ty);
       view.print(c.name);
     }
@@ -2999,23 +3002,21 @@ static void drawCoordView() {
 }
 static void drawHelpView() {
   view.fillSprite(H_BG);
+  drawHeader("Help");
   view.setFont(&fonts::Font0);
-  const char *L[] = {
-      "; . , / pan   = / - zoom   H help",
-      "Enter: place menu   F: centre on me",
-      "Space: route to map centre",
-      "Home: 1 Explore 2 Near me 3 Go",
-      "4 Saved  5 Settings  6 Info  H Help",
-      "G: route home   J J set home",
-      "K K set work   Del: back",
-      "Where to: S find  N coords  Enter go",
-      "R directions  V voice  E mode  U units",
-      "B light  N night  D sleep  T trail"
-  };
-  for (int i = 0; i < 10; i++) {
-    view.setTextColor(i < 9 ? H_TEXT : H_DIM);
-    view.setCursor(5, i * 11 + 1);
-    view.print(L[i]);
+  static const char *keys[] = {"= -", "; . , /", "F", "Enter", "Space", "R", "V  E  U", "1 2 3", "4 5 6", "G", "J J  K K", "Del"};
+  static const char *what[] = {"zoom in / out", "pan the map", "where I am", "place menu / go", "route to map centre",
+                               "guide on / off", "voice / mode / units", "Explore / Near me / Go to",
+                               "Saved / Settings / Info", "route home", "set home / set work", "back"};
+  int y = 21;
+  for (int i = 0; i < 12; i++) {
+    view.setTextColor(H_SUBTLE);
+    view.setCursor(10, y);
+    view.print(keys[i]);
+    view.setTextColor(H_TEXT);
+    view.setCursor(78, y);
+    view.print(what[i]);
+    y += 8;
   }
 }
 
@@ -4965,17 +4966,26 @@ static void handleKeys() {
         dirMode = false;
         if (page) {
           page = 0; vLevel = max(vLevel - 1, 0);
-          if (isGlobe(vLevel)) { follow = false; clampAtlasCenter(); }
+          if (isGlobe(vLevel)) {
+            double a, b;
+            if (havePos(a, b)) { vLat = a; vLon = b; follow = true; }
+            clampAtlasCenter();
+          }
           dirty = true;
         } else {
+          bool wasAtlas = isGlobe(vLevel);
           setLevel(vLevel - 1);
-          if (isGlobe(vLevel)) follow = false;
+          if (!wasAtlas && isGlobe(vLevel)) {
+            double a, b;
+            if (havePos(a, b)) { vLat = a; vLon = b; follow = true; clampAtlasCenter(); }
+          }
+          dirty = true;
         }
         break;
       default:
         if (repeat) break;
         switch (c) {
-          case '0': dirMode = false; page = 0; follow = false; setLevel(0); dirty = true; break;
+          case '0': dirMode = false; page = 0; follow = true; setLevel(0); dirty = true; break;
           case 'b': case 'B':
             brightIdx = (brightIdx + 1) % 4;
             M5Cardputer.Display.setBrightness(BRIGHT[brightIdx]);
@@ -5234,9 +5244,9 @@ void setup() {
   if (!sdOk || !tilesOk) delay(1500);
   M5Cardputer.Display.fillScreen(0x0000);
   if (havePos(vLat, vLon)) {
-    // Open on the atlas near the last known place. It stays still until F
-    // shows where I am, or = / - zoom in or out by hand.
-    page = 0; dirMode = false; follow = false;
+    // Open on the atlas at my place. It stays in atlas view until F opens the
+    // street map, or = / - zoom in or out. Panning releases follow.
+    page = 0; dirMode = false; follow = true;
     vLevel = GLOBE_LEVELS - 1;
     clampAtlasCenter();
   } else {
