@@ -2049,7 +2049,8 @@ static void drawScaleBar(int z, double lat) {
   int px = (int)(len / mpp);
   int x = 4, y = MAP_H - 5;
   uint16_t bg = darkNow ? 0x2104 : 0xFFFF, fg = darkNow ? 0xC618 : 0x0000;
-  view.fillRect(x - 1, y - 11, px + 2 + 40, 15, bg);
+  view.fillSmoothRoundRect(x - 3, y - 11, px + 46, 14, 4, bg);
+  view.drawRoundRect(x - 3, y - 11, px + 46, 14, 4, darkNow ? 0x39E7 : 0xC618);
   view.drawFastHLine(x, y, px, fg);
   view.drawFastVLine(x, y - 3, 4, fg);
   view.drawFastVLine(x + px, y - 3, 4, fg);
@@ -3032,24 +3033,29 @@ static void drawHelpView() {
 static void drawSettingsView() {
   view.fillSprite(H_BG);
   drawHeader("Settings");
-  view.fillSmoothRoundRect(8, 19, SCR_W - 16, 89, 10, H_PANEL);
-  int y = 21, rowI = 0;
+  view.fillSmoothRoundRect(8, 20, SCR_W - 16, 88, 10, H_PANEL);
+  static const uint16_t modeTone[] = {H_MINT, H_CYAN, H_ORANGE};
+  int y = 22, rowI = 0;
   auto row = [&](const char *key, const char *name, const char *val, uint16_t c = H_TEXT) {
     if (rowI > 0) view.fillRect(16, y - 2, SCR_W - 32, 1, H_LINE);
-    view.setTextColor(H_DIM); view.setCursor(16, y); view.print(name);
+    view.setTextColor(H_SUBTLE); view.setCursor(16, y); view.print(name);
     view.setTextColor(c); view.setCursor(104, y); view.print(val);
-    view.setTextColor(H_ACCENT); view.setCursor(SCR_W - 26, y); view.print(key);
+    int kw = view.textWidth(key);
+    view.fillSmoothRoundRect(SCR_W - 34, y - 2, 20, 11, 4, H_PANEL2);
+    view.setTextColor(H_ACCENT);
+    view.setCursor(SCR_W - 34 + (20 - kw) / 2, y);
+    view.print(key);
     y += 11;
     rowI++;
   };
-  row("D", "Sleep", SLEEP_NAMES[sleepIdx], sleepIdx == 4 ? H_OK : H_WARN);
+  row("D", "Sleep", SLEEP_NAMES[sleepIdx], sleepIdx == 4 ? H_MINT : H_WARN);
   row("B", "Bright", BRIGHT_NAMES[brightIdx]);
-  row("N", "Night", NIGHT_NAMES[nightMode]);
-  row("V", "Voice", voiceOn ? "On" : "Off");
+  row("N", "Night", NIGHT_NAMES[nightMode], H_CYAN);
+  row("V", "Voice", voiceOn ? "On" : "Off", voiceOn ? H_MINT : H_DIM);
   row("M", "Volume", VOL_NAMES[volIdx]);
-  row("E", "Mode", ETA_NAMES[etaMode]);
+  row("E", "Mode", ETA_NAMES[etaMode], modeTone[etaMode % 3]);
   row("U", "Units", ukUnits ? "UK" : "Metric");
-  row("T", "Trail", trailOn ? "On" : "Off");
+  row("T", "Trail", trailOn ? "On" : "Off", trailOn ? H_MINT : H_DIM);
 }
 
 
@@ -3957,6 +3963,7 @@ static void drawBars() {
   topBar.setTextColor(C_TEXT);
   topBar.setCursor(SCR_W - topBar.textWidth(r) - 2, 1);
   topBar.print(r);
+  topBar.drawFastHLine(0, TOP_H - 1, SCR_W, H_LINE);
   pushBar(topBar, 0, 0, lastTopHash, topBarValid);
 
 
@@ -4061,6 +4068,7 @@ static void drawBars() {
   botBar.setTextColor(modeTone[etaMode % 3]);
   botBar.setCursor(SCR_W - modeW - 2, 0);
   botBar.print(modeName);
+  botBar.drawFastHLine(0, 0, SCR_W, H_LINE);
   pushBar(botBar, 0, TOP_H + MAP_H, lastBotHash, botBarValid);
 }
 
@@ -4225,6 +4233,11 @@ static void drawHomeView() {
     fitText(view, toast, SCR_W - 20, t, sizeof(t));
     view.setCursor((SCR_W - view.textWidth(t)) / 2, 99);
     view.print(t);
+  } else {
+    const char *hint = "Enter: open   ; . pick   Del: map";
+    view.setTextColor(H_SUBTLE);
+    view.setCursor((SCR_W - view.textWidth(hint)) / 2, 99);
+    view.print(hint);
   }
 }
 
