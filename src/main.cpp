@@ -4681,9 +4681,11 @@ static void startRouteTo(double lat, double lon, const char *name, bool sayRerou
   // destination, or one chosen after arrival, is just Routing.
   bool reroute = activeRoute.size() >= 2;
   mapCard = 0;
-  showToast(reroute ? "Rerouting..." : "Routing...");
-  drawBars();
-  showBusy(reroute ? "Rerouting" : "Routing", name);
+  if (!screenOff) {
+    showToast(reroute ? "Rerouting..." : "Routing...");
+    drawBars();
+    showBusy(reroute ? "Rerouting" : "Routing", name);
+  }
   if (reroute) playRerouteVoice();  // full clip first, then the routing work
   addRecent(lat, lon, name);
   waypoints.clear();
@@ -4742,16 +4744,10 @@ static void handleKeys() {
   bool changed = kb.isChange();
   uint32_t now = millis();
   // Btn Go (BtnA): 1 press = Home, 2 = Work, 3 = preset 1, 4 = preset 2 ...
+  // Works with the screen off too, so the device can stay in a pocket and
+  // start voice guidance without waking the display. Keyboard keys wake it.
   if (M5Cardputer.BtnA.wasPressed()) {
     lastKeyMs = now;
-    if (screenOff) {
-      screenOff = false;
-      M5Cardputer.Display.wakeup();
-      M5Cardputer.Display.setBrightness(BRIGHT[brightIdx]);
-      dirty = true; lastBarDraw = 0; goCount = 0;
-      swallowKey = kb.isPressed();
-      return;
-    }
     goCount++; goLastMs = now;
   }
   if (goCount && now - goLastMs > 650 && !M5Cardputer.BtnA.isPressed()) {
