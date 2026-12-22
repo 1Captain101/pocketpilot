@@ -11,7 +11,7 @@ Open https://burner.m5stack.com and log in. Go to **Developer → Upload firmwar
 | Name | `O-NAVIGATION PocketPilot — Offline GPS for Cardputer ADV` |
 | Version | `v1.0.0` |
 | Device | **Cardputer-Adv** only (not the original Cardputer) |
-| Category | Navigation / GPS / Tools |
+| Category | **Navigation & Tracking** (you can also add **Utilities**) |
 | GitHub | `https://github.com/1Captain101/pocketpilot` |
 | Firmware | `O-NAV-merged.bin` (0x0 merged image, 8 MB, DIO, 80 MHz) |
 | Cover | `m5burner-cover.png` (1600×900) |
