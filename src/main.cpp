@@ -347,6 +347,7 @@ static bool activeRouteIsStreet = false;
 static int navProgSeg = 0;  // last matched route segment (moves forward only)
 static std::vector<uint32_t> routeLegEnds;  // activeRoute index of each stop
 static double replanNextM = 0.0;  // re-plan remaining route when closer (20/10/5 km)
+static uint32_t offRouteHoldMs = 0;  // ignore brief off-route after a new plan
 static const char *routeFailReason = "No road file";
 static bool pickForWpt = false;
 
@@ -710,7 +711,7 @@ static float carClassSpeedKmh(int cls) {
   switch (cls) {
     case 1: mph = 70.0f; break;   // motorway / trunk
     case 2: mph = 50.0f; break;   // main road (A/B road)
-    case 3: mph = 30.0f; break;   // local street
+    case 3: mph = 20.0f; break;   // local street
     default: mph = 35.0f; break;  // unknown class / direct line
   }
   return mph * 1.60934f;
@@ -2016,6 +2017,9 @@ static void calcRoute() {
   pinValid = true; pinLat = waypoints.back().lat; pinLon = waypoints.back().lon;
   strncpy(pinName, waypoints.back().name, 63);
   if (activeRoute.size() >= 2) voiceEtaNext = 0;  // announce the ETA for the new route
+  // The plan was made from the position at the start of routing work. The
+  // user may have moved since then, so do not call them off route at once.
+  offRouteHoldMs = millis() + 12000;
 }
 
 // Re-plan the rest of the route from the current position. Keep the old
@@ -5502,12 +5506,15 @@ void loop() {
   if (navDue && !waypoints.empty() && motion.live() && !activeRoute.empty()) {
     double offM = distToRouteM(motion.lat(), motion.lon());
     static uint32_t offSinceMs = 0, lastReplanMs = 0;
-    double limitM = etaMode == 0 ? 30.0 : 45.0;
+    // Wider off-route limit for noisy city GPS, and no checks just after a
+    // new plan (the start position may be from before the slow calculation).
+    double limitM = etaMode == 0 ? 55.0 : (etaMode == 1 ? 60.0 : 50.0);
     // Ignore a poor-accuracy fix for rerouting; wait for a better fix.
     bool goodFix = gnss.fix.hdop <= 5.0f || gnss.fix.hdop > 50.0f;
     bool canReplan = motion.gpsFresh();  // do not replan from dead reckoning
-    if (offM > limitM && goodFix && canReplan) {
-      // Off the route: wait 2 s to be sure it is not a GPS jump, then replan
+    bool afterPlan = (int32_t)(now - offRouteHoldMs) < 0;
+    if (offM > limitM && goodFix && canReplan && !afterPlan) {
+      // Off the route: wait 5 s to be sure it is not a GPS jump, then replan
       // from the current position. Old route is kept if replan fails.
       if (!offSinceMs) {
         offSinceMs = now;
@@ -5516,8 +5523,8 @@ void loop() {
           if (voicePlay("a_offroute", nullptr)) voiceLastMs = now;
         }
       }
-      if (now - offSinceMs > 2000 && now - lastReplanMs > 4000) {
-        offSinceMs = 0; lastReplanMs = now;
+      if (now - offSinceMs > 5000 && now - lastReplanMs > 15000) {
+        offSinceMs = 0;
         bool wasStreet = activeRouteIsStreet;
         showToast("Rerouting...");
         drawBars();
@@ -5530,6 +5537,7 @@ void loop() {
         } else if (wasStreet) {
           showToast(routeFailReason[0] ? routeFailReason : "Route failed");
         }
+        lastReplanMs = millis();  // count the gap from the end of the slow replan
         dirty = true;
       }
     } else {
