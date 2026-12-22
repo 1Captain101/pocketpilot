@@ -3239,6 +3239,69 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     if (a < 165.0) return delta > 0 ? NAV_SHARP_R : NAV_SHARP_L;
     return NAV_UTURN;
   };
+  // A short dogleg before a junction is easy to miss: the route bends left
+  // and then turns right 10-30 m later. Without this, the right-turn prompt
+  // arrives too early and the user turns into the wrong road. Find an
+  // opposite-direction bend just before the junction and report both moves.
+  auto turnDir = [](int k) -> int {
+    return (k == NAV_SLIGHT_R || k == NAV_RIGHT || k == NAV_SHARP_R) ? 1 : -1;
+  };
+  auto leadBend = [&](int j, int jKind, int &kOut, int &kindOut, double &toJ) -> bool {
+    double minTurn = etaMode == 0 ? 16.0 : 28.0;
+    double back = 0.0;
+    int lo = j;
+    while (lo > 0) {
+      double d = geo::distM(activeRoute[lo - 1].lat, activeRoute[lo - 1].lon, activeRoute[lo].lat, activeRoute[lo].lon);
+      if (back + d > 34.0) break;
+      back += d; lo--;
+    }
+    double dToJ = back;
+    for (int k = lo; k < j; k++) {
+      if (k > lo) dToJ -= geo::distM(activeRoute[k - 1].lat, activeRoute[k - 1].lon, activeRoute[k].lat, activeRoute[k].lon);
+      if (dToJ < 6.0) break;
+      if (activeRoute[k].xing) continue;
+      double rem = 8.0, aLat = activeRoute[k].lat, aLon = activeRoute[k].lon;
+      for (int q = k; q > 0 && rem > 0.01; q--) {
+        double d = geo::distM(activeRoute[q - 1].lat, activeRoute[q - 1].lon, activeRoute[q].lat, activeRoute[q].lon);
+        if (d >= rem) {
+          double t = d > 0.001 ? rem / d : 0;
+          aLat = activeRoute[q].lat + t * (activeRoute[q - 1].lat - activeRoute[q].lat);
+          aLon = activeRoute[q].lon + t * (activeRoute[q - 1].lon - activeRoute[q].lon);
+          rem = 0;
+        } else { aLat = activeRoute[q - 1].lat; aLon = activeRoute[q - 1].lon; rem -= d; }
+      }
+      if (rem > 0.01) continue;
+      rem = 8.0;
+      double bLat = activeRoute[k].lat, bLon = activeRoute[k].lon;
+      for (int q = k; q < j && rem > 0.01; q++) {
+        double d = geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+        if (d >= rem) {
+          double t = d > 0.001 ? rem / d : 0;
+          bLat = activeRoute[q].lat + t * (activeRoute[q + 1].lat - activeRoute[q].lat);
+          bLon = activeRoute[q].lon + t * (activeRoute[q + 1].lon - activeRoute[q].lon);
+          rem = 0;
+        } else { bLat = activeRoute[q + 1].lat; bLon = activeRoute[q + 1].lon; rem -= d; }
+      }
+      if (rem > 0.01) continue;
+      double b1 = navBearing(aLat, aLon, activeRoute[k].lat, activeRoute[k].lon);
+      double b2 = navBearing(activeRoute[k].lat, activeRoute[k].lon, bLat, bLon);
+      double delta = b2 - b1;
+      while (delta > 180) delta -= 360;
+      while (delta < -180) delta += 360;
+      double a = fabs(delta);
+      if (a < minTurn) continue;
+      int kd;
+      if (a < 60.0) kd = delta > 0 ? NAV_SLIGHT_R : NAV_SLIGHT_L;
+      else if (a < 130.0) kd = delta > 0 ? NAV_RIGHT : NAV_LEFT;
+      else if (a < 165.0) kd = delta > 0 ? NAV_SHARP_R : NAV_SHARP_L;
+      else kd = NAV_UTURN;
+      // Only a true dogleg: the bend goes the other way from the turn at j.
+      if (turnDir(kd) != -turnDir(jKind)) continue;
+      kOut = k; kindOut = kd; toJ = dToJ;
+      return true;
+    }
+    return false;
+  };
   double s = sCur + geo::distM(pLat, pLon, activeRoute[bestI + 1].lat, activeRoute[bestI + 1].lon);
   double sFirst = 0;
   for (int j = bestI + 1; j < n - 1; j++) {
@@ -3252,6 +3315,13 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     int k = turnAt(j, j2);
     if (k != NAV_NONE) {
       if (res.kind == NAV_NONE) {
+        int bk = -1, bkind = NAV_NONE; double bToJ = 0.0;
+        if (leadBend(j, k, bk, bkind, bToJ)) {
+          res.kind = bkind; res.turnM = (s - sCur) - bToJ; res.turnId = bk; sFirst = s;
+          res.junction = false;
+          res.nextKind = k; res.nextM = bToJ; res.nextId = j;
+          return res;
+        }
         res.kind = k; res.turnM = s - sCur; res.turnId = j; sFirst = s;
         res.junction = false;
         for (int q = j; q <= j2; q++) if (activeRoute[q].xing >= 2) { res.junction = true; break; }
@@ -3799,7 +3869,8 @@ static void voiceTick(const NavResult &nav) {
     if (!newTurn && bucket > 1) return;
     if (!newTurn && bucket == voiceLastBucket) return;
     if (now - voiceLastMs < 1500) return;
-    bool played = voicePlay(act, nullptr);
+    bool played = (bucket != 0 && then) ? voicePlay(act, "a_then", act2, nullptr, act, act2)
+                                       : voicePlay(act, nullptr);
     if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
     voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
     return;
@@ -5570,6 +5641,8 @@ void loop() {
     if (curTurn != navBeepTurnId) {
       if (navBeepTurnId >= 0 && navProgSeg >= navBeepTurnId) {
         if (voiceOn && !M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.tone(1800, 60);
+        // Give the GPS a moment to settle after a turn before checking off-route.
+        if ((int32_t)(now + 8000 - offRouteHoldMs) > 0) offRouteHoldMs = now + 8000;
       }
       navBeepTurnId = curTurn;
     }
