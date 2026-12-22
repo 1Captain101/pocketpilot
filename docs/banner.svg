@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="420" viewBox="0 0 1280 420">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090d12"/>
+      <stop offset="0.55" stop-color="#0d141c"/>
+      <stop offset="1" stop-color="#111b26"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd200" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#ffd200" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#12202c"/>
+      <stop offset="1" stop-color="#0a1118"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+  </defs>
+
+  <rect width="1280" height="420" rx="28" fill="url(#bg)"/>
+  <circle cx="1030" cy="70" r="260" fill="url(#glow)"/>
+  <circle cx="1140" cy="360" r="170" fill="#31e981" opacity="0.06"/>
+
+  <!-- faint map grid -->
+  <g stroke="#ffffff" stroke-opacity="0.035" stroke-width="1">
+    <path d="M0 80H1280M0 160H1280M0 240H1280M0 320H1280M0 400H1280"/>
+    <path d="M120 0V420M240 0V420M360 0V420M480 0V420M600 0V420M720 0V420M840 0V420M960 0V420M1080 0V420M1200 0V420"/>
+  </g>
+
+  <!-- left copy -->
+  <g font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif">
+    <rect x="64" y="58" width="176" height="34" rx="17" fill="#ffd200"/>
+    <text x="152" y="81" text-anchor="middle" font-size="15" font-weight="800" letter-spacing="2" fill="#0a0e13">OFFLINE GPS</text>
+
+    <text x="64" y="158" font-size="68" font-weight="800" fill="#ffffff" letter-spacing="-1">O-NAV</text>
+    <text x="300" y="158" font-size="68" font-weight="300" fill="#ffd200" letter-spacing="-1">PocketPilot</text>
+
+    <text x="66" y="208" font-size="25" font-weight="500" fill="#c8d2dc">Your city in your pocket.</text>
+    <text x="66" y="242" font-size="25" font-weight="500" fill="#8fa0b0">No phone. No signal. No cloud.</text>
+
+    <g font-size="15" font-weight="700">
+      <rect x="64" y="278" width="132" height="38" rx="19" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.12"/>
+      <text x="130" y="303" text-anchor="middle" fill="#e8eef3">VOICE-GUIDED</text>
+
+      <rect x="208" y="278" width="126" height="38" rx="19" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.12"/>
+      <text x="271" y="303" text-anchor="middle" fill="#e8eef3">HANDS-FREE</text>
+
+      <rect x="346" y="278" width="116" height="38" rx="19" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.12"/>
+      <text x="404" y="303" text-anchor="middle" fill="#e8eef3">WALK · BIKE</text>
+
+      <rect x="474" y="278" width="92" height="38" rx="19" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.12"/>
+      <text x="520" y="303" text-anchor="middle" fill="#e8eef3">DRIVE</text>
+    </g>
+
+    <text x="66" y="368" font-size="15" font-weight="600" fill="#637485">M5Stack Cardputer ADV + Cap LoRa-1262 · Open source · MIT</text>
+  </g>
+
+  <!-- device mock -->
+  <g transform="translate(870 38) rotate(4 180 170)" filter="url(#shadow)">
+    <rect x="0" y="0" width="360" height="340" rx="30" fill="#1b232c"/>
+    <rect x="0" y="0" width="360" height="340" rx="30" fill="none" stroke="#ffffff" stroke-opacity="0.10"/>
+    <!-- keyboard hint -->
+    <g fill="#2c3742">
+      <rect x="34" y="226" width="42" height="20" rx="5"/><rect x="82" y="226" width="42" height="20" rx="5"/>
+      <rect x="130" y="226" width="42" height="20" rx="5"/><rect x="178" y="226" width="42" height="20" rx="5"/>
+      <rect x="226" y="226" width="42" height="20" rx="5"/><rect x="274" y="226" width="42" height="20" rx="5"/>
+      <rect x="34" y="254" width="42" height="20" rx="5"/><rect x="82" y="254" width="42" height="20" rx="5"/>
+      <rect x="130" y="254" width="42" height="20" rx="5"/><rect x="178" y="254" width="42" height="20" rx="5"/>
+      <rect x="226" y="254" width="42" height="20" rx="5"/><rect x="274" y="254" width="42" height="20" rx="5"/>
+      <rect x="34" y="282" width="42" height="20" rx="5"/><rect x="82" y="282" width="42" height="20" rx="5"/>
+      <rect x="130" y="282" width="92" height="20" rx="5" fill="#3a4652"/><rect x="230" y="282" width="42" height="20" rx="5"/>
+    </g>
+    <!-- screen -->
+    <rect x="24" y="24" width="312" height="184" rx="16" fill="url(#screen)" stroke="#ffd200" stroke-opacity="0.35"/>
+    <!-- map lines -->
+    <g fill="none" stroke-linecap="round">
+      <path d="M42 182 C100 160, 110 110, 172 112 S242 148, 306 78" stroke="#31e981" stroke-width="7" opacity="0.9"/>
+      <path d="M42 182 C100 160, 110 110, 172 112 S242 148, 306 78" stroke="#ffffff" stroke-width="2" stroke-dasharray="4 9" opacity="0.5"/>
+      <path d="M70 60H310M40 142H300M120 30V198M214 30V198" stroke="#ffffff" stroke-width="2" opacity="0.08"/>
+    </g>
+    <circle cx="158" cy="118" r="9" fill="#ffd200" stroke="#0a1118" stroke-width="3"/>
+    <!-- prompt card -->
+    <rect x="42" y="38" width="210" height="62" rx="14" fill="#0a1017" fill-opacity="0.92" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="58" y="63" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="13" font-weight="700" fill="#31e981">50 YARDS</text>
+    <text x="58" y="86" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="20" font-weight="800" fill="#ffffff">Take the footpath</text>
+    <!-- wave -->
+    <g transform="translate(252 54)" fill="#ffd200">
+      <rect x="0" y="12" width="4" height="12" rx="2"/><rect x="9" y="7" width="4" height="22" rx="2"/>
+      <rect x="18" y="2" width="4" height="32" rx="2"/><rect x="27" y="9" width="4" height="18" rx="2"/>
+      <rect x="36" y="13" width="4" height="10" rx="2" opacity="0.5"/>
+    </g>
+  </g>
+
+  <!-- speech bubble -->
+  <g transform="translate(724 46)" filter="url(#shadow)">
+    <rect x="0" y="0" width="158" height="46" rx="23" fill="#ffd200"/>
+    <text x="79" y="29" text-anchor="middle" font-family="Inter, Segoe UI, Helvetica, Arial, sans-serif" font-size="17" font-weight="800" fill="#0a0e13">“Turn left. Now.”</text>
+  </g>
+</svg>

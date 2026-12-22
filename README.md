@@ -1,6 +1,17 @@
-# O-NAV — PocketPilot
+<p align="center">
+  <img src="docs/banner.svg" alt="O-NAV PocketPilot — offline GPS for M5Stack Cardputer ADV" width="100%">
+</p>
 
-### Your city in your pocket. No phone. No signal. No cloud.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-ffd200?style=flat-square" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/platform-ESP32--S3-31e981?style=flat-square" alt="ESP32-S3">
+  <img src="https://img.shields.io/badge/hardware-M5Stack%20Cardputer%20ADV-ffd200?style=flat-square" alt="M5Stack Cardputer ADV">
+  <img src="https://img.shields.io/badge/network-100%25%20offline-31e981?style=flat-square" alt="100% offline">
+</p>
+
+<h1 align="center">O-NAV — PocketPilot</h1>
+
+<h3 align="center">Your city in your pocket. No phone. No signal. No cloud.</h3>
 
 **O-NAV** is the firmware. **PocketPilot** is the idea: it turns an **M5Stack Cardputer ADV** into a complete, offline GPS navigator that talks you through the walk, keeps your hands free, and asks nothing of your phone or the cloud.
 
@@ -193,3 +204,12 @@ To rebuild the voice pack, see `tools/build_voice_pak.py`. It uses Piper with th
 - **Firmware libraries:** M5Unified, M5GFX, IRremote, PNGdec, and the local M5Cardputer copy keep their own licences.
 
 The O-NAV project is released under the **MIT License**. See `LICENSE`.
+
+---
+
+## Enjoying O-NAV?
+
+- **Star this repository** so more Cardputer and M5Stack users can find it.
+- **Share your walk, photos, and feedback** in Issues or Discussions.
+- **Send a pull request** if you add a city, fix a prompt, or improve the maps.
+- **Download a release** and keep your phone in your pocket.
