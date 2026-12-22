@@ -354,12 +354,12 @@ static bool pickForWpt = false;
 // index line: south north west east tier(hi|lo) filename
 // A pack is a folder /map/packs/<id>/ with index.txt and its .bin files.
 struct RoadFile { double s, n, w, e; char tier[4]; char path[80]; };
-static RoadFile roadFiles[40];
+static RoadFile roadFiles[16];
 static int roadFileCount = 0;
 static void addRoadIndexFile(const char *dirPath, const char *idxPath) {
   File f = SD.open(idxPath, FILE_READ);
   if (!f) return;
-  while (f.available() && roadFileCount < 40) {
+  while (f.available() && roadFileCount < 16) {
     String l = f.readStringUntil('\n');
     l.trim();
     if (!l.length() || l[0] == '#') continue;
@@ -382,7 +382,7 @@ static void loadRoadIndex() {
   File dir = SD.open("/map/packs");
   if (!dir) return;
   if (!dir.isDirectory()) { dir.close(); return; }
-  while (roadFileCount < 40) {
+  while (roadFileCount < 16) {
     File e = dir.openNextFile();
     if (!e) break;
     if (e.isDirectory()) {
@@ -845,7 +845,7 @@ static const int EDGE_CACHE_N = 32;
 
 static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &out, double &outM, double snapMargin,
                         bool indexed, uint32_t nodeBase, uint32_t eBase, uint16_t gridN,
-                        double gMinLat, double gMaxLat, double gMinLon, double gMaxLon, double boxPad) {
+                        double gMinLat, double gMaxLat, double gMinLon, double gMaxLon, double boxPad, bool forwardOnlyTier) {
   if (!f || nCnt == 0 || nCnt > 40000000 || (!indexed && nCnt > 500000)) { routeFailReason = "Bad road header"; return false; }
   // Small direct-mapped cache of node edge lists. The same node edges are
   // read in snapping, reverse-build, and both search sides. 32 x 16 edges
@@ -854,7 +854,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
   for (int i = 0; i < EDGE_CACHE_N; i++) g_ecache[i].orig = 0xFFFFFFFFu;
   // Keep the route work out of the stack. These buffers live in .bss.
   static uint32_t g_rowBuf[513];
-  static uint16_t g_pathBuf[512];
+  static uint16_t g_pathBuf[2048];  // 30 km coarse piece can pass many nodes
   static RoadEdge g_eb[16];
   static SnapCand g_gc[32];
   // No PSRAM: bidirectional search needs two frontiers. Walk/Cycle use both
@@ -1178,7 +1178,10 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         }
         return road >= 3 ? 2 : 1;
       };
-      if (etaMode == 2 && !ok && geo::distM(lat1, lon1, lat2, lon2) <= 3000.0 && gA >= 0) {
+      double fwdDist = geo::distM(lat1, lon1, lat2, lon2);
+      bool shortFwd = etaMode == 2 && fwdDist <= 3000.0;
+      bool longFwd = etaMode == 2 && forwardOnlyTier;
+      if (etaMode == 2 && !ok && (shortFwd || longFwd) && gA >= 0) {
         for (int i = 0; i < locCnt; i++) { locG[i] = 65535; locParent[i] = -1; locHeapPos[i] = -1; }
         int hN = 0;
         const double DEG_M = 111195.0;
@@ -1187,7 +1190,8 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           double dy = (locNodes[node].lat - tLat) * DEG_M;
           return (float)sqrt(dx * dx + dy * dy);
         };
-        auto fKey = [&](int node) -> float { return (float)locG[node] + fDist(node, gLat, gLon); };
+        float fHw = longFwd ? 1.20f : 1.0f;  // coarse long roads: a little greedy
+        auto fKey = [&](int node) -> float { return (float)locG[node] + fHw * fDist(node, gLat, gLon); };
         auto fTurn = [&](int prev, int u, int next) -> float {
           if (prev < 0 || next < 0) return 0.0f;
           double ax = (locNodes[u].lon - locNodes[prev].lon) * cosMid, ay = locNodes[u].lat - locNodes[prev].lat;
@@ -1256,7 +1260,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         if (reached >= 0) {
           out.push_back({(float)sLat, (float)sLon, 0});
           int pCnt = 0, cur = reached;
-          while (cur >= 0 && pCnt < 512) { g_pathBuf[pCnt++] = (uint16_t)cur; cur = locParent[cur]; }
+          while (cur >= 0 && pCnt < 2048) { g_pathBuf[pCnt++] = (uint16_t)cur; cur = locParent[cur]; }
           for (int i = pCnt - 1; i >= 0; i--)
             out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon, nodeXing(g_pathBuf[i])});
           out.push_back({(float)gLat, (float)gLon, 0});
@@ -1266,7 +1270,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           ok = true;
         }
       }
-      if (etaMode == 2 && !ok) {
+      if (etaMode == 2 && !ok && !forwardOnlyTier) {
         for (int i = 0; i <= locCnt; i++) revOff[i] = 0;
         for (int u = 0; u < locCnt; u++) {
           uint16_t edgeCnt = locNodes[u].edgeCnt;
@@ -1406,7 +1410,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         float tp = etaMode == 2 ? 30.0f : 12.0f;
         return tp * (float)((1.0 - cs) * 0.5);
       };
-      for (int pass = 0; pass < 2 && !ok; pass++) {
+      for (int pass = 0; pass < 2 && !ok && !forwardOnlyTier; pass++) {
         meetNode = -1; meetCost = 1e30f;
         hSize[0] = hSize[1] = 0;
         for (int i = 0; i < locCnt; i++) {
@@ -1539,7 +1543,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       } else if (ok) {
         out.push_back({(float)sLat, (float)sLon, 0});
         int pCnt = 0, cur = meetNode;
-        while (cur >= 0 && pCnt < 512) {
+        while (cur >= 0 && pCnt < 2048) {
           g_pathBuf[pCnt++] = (uint16_t)cur;
           cur = locParent[cur];
         }
@@ -1548,7 +1552,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         int lastB = meetNode;
         cur = locParentB[meetNode];
         int bCnt = 0;
-        while (cur >= 0 && bCnt < 512) {
+        while (cur >= 0 && bCnt < 2048) {
           out.push_back({locNodes[cur].lat, locNodes[cur].lon, nodeXing(cur)});
           lastB = cur; cur = locParentB[cur]; bCnt++;
         }
@@ -1594,7 +1598,8 @@ static bool aStarSeg(File &f, uint32_t nCnt, double lat1, double lon1, double la
                      bool indexed, uint32_t nodeBase, uint32_t eBase, uint16_t gridN,
                      double gMinLat, double gMaxLat, double gMinLon, double gMaxLon) {
   double d = geo::distM(lat1, lon1, lat2, lon2);
-  double fullPad = (snapMargin > 1200.0) ? 25000.0 : 1500.0;
+  bool longTier = snapMargin > 1200.0;  // coarse xl roads
+  double fullPad = longTier ? 25000.0 : 1500.0;
   double pad = fullPad;
   if (snapMargin <= 500.0) {          // detailed streets
     pad = 350.0 + d * 0.15;
@@ -1602,13 +1607,16 @@ static bool aStarSeg(File &f, uint32_t nCnt, double lat1, double lon1, double la
   } else if (snapMargin <= 1200.0) {  // main roads
     pad = 900.0 + d * 0.15;
     if (pad > fullPad) pad = fullPad;
+  } else {                            // coarse long roads: small box first
+    pad = 5000.0 + d * 0.20;
+    if (pad > fullPad) pad = fullPad;
   }
   bool ok = aStarSegBox(f, nCnt, lat1, lon1, lat2, lon2, out, outM, snapMargin,
-                        indexed, nodeBase, eBase, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon, pad);
+                        indexed, nodeBase, eBase, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon, pad, longTier);
   if (!ok && pad + 1.0 < fullPad) {
     out.clear(); outM = 0;
     ok = aStarSegBox(f, nCnt, lat1, lon1, lat2, lon2, out, outM, snapMargin,
-                     indexed, nodeBase, eBase, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon, fullPad);
+                     indexed, nodeBase, eBase, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon, fullPad, longTier);
   }
   return ok;
 }
@@ -1857,15 +1865,15 @@ static bool routeXlChunk(double aLat, double aLon, double bLat, double bLon, std
 }
 
 // Coarse long-distance tier (pack file <id>_xl.bin): motorway/trunk/primary
-// roads only. Drive legs over 120 km are split into <= 15 km pieces (each
+// roads only. Drive legs over 120 km are split into <= 30 km pieces (each
 // search keeps its route cost under the 65 km uint16 limit), up to 1000 km.
-// Each piece starts on the road where the last piece ended. The pad in
-// aStarSeg is 25 km for this tier. Detailed streets near both ends are
-// stitched on later by stitchHiEnds.
+// Each piece uses a forward-only search (no reverse table), so it reads far
+// less from the SD card. Each piece starts on the road where the last piece
+// ended. Detailed streets near both ends are stitched on later by stitchHiEnds.
 static bool routeChunkedXl(double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &sp, double &sm) {
   if (etaMode != 2) return false;  // Drive only (coarse tier has motorways/A-roads)
   double d = geo::distM(lat1, lon1, lat2, lon2);
-  int parts = (int)ceil(d / 15000.0);
+  int parts = (int)ceil(d / 30000.0);
   if (parts < 1) parts = 1;
   double plat = lat1, plon = lon1;
   for (int pi = 1; pi <= parts; pi++) {
@@ -3279,7 +3287,10 @@ static void drawTurnIcon(int cx, int cy, int kind, uint16_t col) {
 // Scan the voice folders once and match clip names without care for upper/lower case.
 // This also finds clips if they sit in /map/voice/O-NAV-voice/ by mistake.
 static const int VOICE_MAX = 200;
-static char voicePaths[VOICE_MAX][56];
+static const int VOICE_PACK_MAX = 160;  // voice.pak has 152 clips today
+// Loose .pcm folder fallback only: allocated when no voice.pak exists, so
+// the 11 KB array is not kept in RAM for the normal pack path.
+static char (*voicePaths)[56] = nullptr;
 static int voicePathCount = 0;
 static bool voiceScanned = false;
 static char voiceDirUsed[32] = "/map/voice";
@@ -3290,7 +3301,7 @@ static char voiceDirUsed[32] = "/map/voice";
 // Each clip at offset has the normal CMV1 header + 8-bit mono PCM.
 // If a pack exists, it is used and loose .pcm files are ignored.
 struct VoicePackEnt { char name[20]; uint32_t off; uint32_t len; };
-static VoicePackEnt voicePackEnt[VOICE_MAX];
+static VoicePackEnt voicePackEnt[VOICE_PACK_MAX];
 static int voicePackCount = 0;
 static char voicePackFile[56] = "";
 
@@ -3323,7 +3334,7 @@ static void voiceScanDir(const char *path, int depth) {
       } else e.close();
     } else {
       size_t l = strlen(nm);
-      if (voicePathCount < VOICE_MAX && l > 4 && stricmpEq(nm + l - 4, ".pcm")) {
+      if (voicePaths && voicePathCount < VOICE_MAX && l > 4 && stricmpEq(nm + l - 4, ".pcm")) {
         snprintf(voicePaths[voicePathCount], sizeof(voicePaths[0]), "%s/%s", path, nm);
         if (voicePathCount == 0) snprintf(voiceDirUsed, sizeof(voiceDirUsed), "%s", path);
         voicePathCount++;
@@ -3353,7 +3364,7 @@ static void voiceScan() {
     if (f.read(h, 6) == 6 && memcmp(h, "CMPK", 4) == 0) {
       int cnt = (int)h[4] | ((int)h[5] << 8);
       uint32_t fsz = (uint32_t)f.size();
-      for (int i = 0; i < cnt && voicePackCount < VOICE_MAX; i++) {
+      for (int i = 0; i < cnt && voicePackCount < VOICE_PACK_MAX; i++) {
         uint8_t e[28];
         if (f.read(e, 28) != 28) break;
         VoicePackEnt &pe = voicePackEnt[voicePackCount];
@@ -3371,6 +3382,8 @@ static void voiceScan() {
     f.close();
   }
   if (voicePackCount > 0) return;
+  if (!voicePaths) voicePaths = (char (*)[56])malloc(sizeof(char[56]) * VOICE_MAX);
+  if (!voicePaths) return;
   const char *dirs[] = {"/map/voice", "/map/Voice", "/map/O-NAV-voice", "/map/o-nav-voice"};
   for (int di = 0; di < 4 && voicePathCount == 0; di++) voiceScanDir(dirs[di], 0);
 }
