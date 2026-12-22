@@ -122,8 +122,11 @@ static int voiceLastKind = -1, voiceLastBucket = -1, voiceLastTurn = -1;
 static bool voiceAlmost = false;
 static uint32_t voiceLastMs = 0;
 static int voiceEtaNext = -1;  // next minute mark for the spoken ETA; 0 = say now, -1 = done
+static bool voiceEtaForce = false;  // tap-to-repeat: allow ETA next to a turn
 static char voiceErr[40] = "";
 static bool screenOff = false;
+static bool peekActive = false;      // dim screen wake 50 m before a maneuver
+static uint32_t peekUntilMs = 0;
 static bool swallowKey = false;
 static uint32_t lastKeyMs = 0;
 static char toast[48] = "";
@@ -1199,19 +1202,25 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       auto nodeXing = [&](int li) -> uint8_t {
         if (locNodes[li].edgeCnt <= 2) return 0;
         int road = 0;
+        bool hasMain = false;
         uint16_t ecnt = locNodes[li].edgeCnt, done = 0;
         RoadEdge xeb[16];
-        while (done < ecnt && road < 3) {
+        while (done < ecnt && !(road >= 3 && (hasMain || etaMode != 0))) {
           uint16_t ec = loadChunk(li, done, xeb);
           if (!ec) break;
           done += ec;
           for (uint16_t k = 0; k < ec; k++) {
             if (!edgeAllowed(xeb[k].pad, etaMode)) continue;
             int cls = roadClass(xeb[k].pad);
+            if (cls == 2) hasMain = true;
             if (cls >= 1 && cls <= 3) road++;
           }
         }
-        return road >= 3 ? 2 : 1;
+        uint8_t v = road >= 3 ? 2 : 1;
+        // Walk: a 4-way node with a main road (class 2) is a road crossing.
+        // It is only used when the route itself is not on that main road.
+        if (etaMode == 0 && hasMain && ecnt >= 4) v |= 4;
+        return v;
       };
       double fwdDist = geo::distM(lat1, lon1, lat2, lon2);
       bool shortFwd = etaMode == 2 && fwdDist <= 3000.0;
@@ -3137,9 +3146,11 @@ static void drawSettingsView() {
 
 
 enum { NAV_NONE = 0, NAV_STRAIGHT, NAV_SLIGHT_L, NAV_SLIGHT_R, NAV_LEFT, NAV_RIGHT, NAV_SHARP_L, NAV_SHARP_R, NAV_UTURN, NAV_ARRIVE };
-struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; bool enterPath; };
+// Extra context for walk prompts (path entry, path exit, path fork, road crossing).
+enum { CTX_NONE = 0, CTX_ENTER_PATH, CTX_TO_ROAD, CTX_FORK, CTX_CROSS };
+struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; bool enterPath; uint8_t ctx; };
 // How close to a junction before saying NOW. Walking needs less distance than driving.
-static double turnNowM() { return etaMode == 0 ? 10.0 : (etaMode == 1 ? 14.0 : 22.0); }
+static double turnNowM() { return etaMode == 0 ? 12.0 : (etaMode == 1 ? 14.0 : 22.0); }
 
 static double navBearing(double lat1, double lon1, double lat2, double lon2) {
   double cosL = cos(geo::d2r((lat1 + lat2) * 0.5));
@@ -3176,7 +3187,7 @@ static double distToRouteM(double lat, double lon) {
 }
 
 static NavResult computeNav(double curLat, double curLon, bool haveCur) {
-  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false, 1, false};
+  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false, 1, false, CTX_NONE};
   const int n = (int)activeRoute.size();
   if (n < 2) return res;
 
@@ -3259,6 +3270,13 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     while (delta > 180) delta -= 360;
     while (delta < -180) delta += 360;
     double a = fabs(delta);
+    // Away from a junction, only a road-type change is a maneuver, and only
+    // when the bearing changes by more than 35 degrees. This stops prompts on
+    // degree-2 curves along a continuous footpath.
+    if (activeRoute[j].xing == 0) {
+      if (inCls == outCls) return NAV_NONE;
+      if (a <= 35.0) return NAV_NONE;
+    }
     // Walk: catch shallower Y-forks as Keep left/right (16-60 deg, 12-72 on a path).
     // Cycle/Drive keep the old 28 deg threshold to avoid noisy prompts.
     double minTurn = etaMode == 0 ? (pathFork ? 12.0 : 16.0) : 28.0;
@@ -3337,29 +3355,47 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
   for (int j = bestI + 1; j < n - 1; j++) {
     if (j > bestI + 1) s += geo::distM(activeRoute[j - 1].lat, activeRoute[j - 1].lon, activeRoute[j].lat, activeRoute[j].lon);
     if (s < sCur + 0.5) continue;
-    if (!activeRoute[j].xing) continue;
+    uint8_t xj = activeRoute[j].xing;
+    uint8_t inClsJ = activeRoute[j].cls;
+    uint8_t outClsJ = (j + 1 < n) ? activeRoute[j + 1].cls : 0;
+    bool classChgJ = inClsJ != outClsJ;
+    // Only real junctions (degree >= 3) or a road-type change can be a turn.
+    if (!xj && !classChgJ) continue;
     int j2 = j;
-    while (j2 + 1 < n - 1 && activeRoute[j2 + 1].xing &&
-           geo::distM(activeRoute[j2].lat, activeRoute[j2].lon, activeRoute[j2 + 1].lat, activeRoute[j2 + 1].lon) <= 30.0)
-      j2++;
+    if (xj) {
+      while (j2 + 1 < n - 1 && activeRoute[j2 + 1].xing &&
+             geo::distM(activeRoute[j2].lat, activeRoute[j2].lon, activeRoute[j2 + 1].lat, activeRoute[j2 + 1].lon) <= 30.0)
+        j2++;
+    }
     int k = turnAt(j, j2);
-    if (k != NAV_NONE) {
+    uint8_t inCls = activeRoute[j].cls;
+    uint8_t outCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
+    // Walk straight across a main road (class 2) at a 4-way node.
+    bool crossHere = (etaMode == 0 && j2 == j && (xj & 4) && k == NAV_NONE &&
+                      inCls != 2 && outCls != 2 && inCls > 0 && outCls > 0);
+    if (k != NAV_NONE || crossHere) {
+      uint8_t ctx = CTX_NONE;
+      if (etaMode == 0) {
+        if (crossHere) ctx = CTX_CROSS;
+        else if (inCls == 5 && outCls == 5 && (k == NAV_SLIGHT_L || k == NAV_SLIGHT_R) && xj) ctx = CTX_FORK;
+        else if (inCls >= 2 && inCls != 5 && outCls == 5) ctx = CTX_ENTER_PATH;
+        else if (inCls == 5 && outCls > 0 && outCls != 5) ctx = CTX_TO_ROAD;
+      }
+      int kk = crossHere ? NAV_STRAIGHT : k;
       if (res.kind == NAV_NONE) {
         int bk = -1, bkind = NAV_NONE; double bToJ = 0.0;
-        if (leadBend(j, k, bk, bkind, bToJ)) {
+        if (!crossHere && xj && leadBend(j, k, bk, bkind, bToJ)) {
           res.kind = bkind; res.turnM = (s - sCur) - bToJ; res.turnId = bk; sFirst = s;
-          res.junction = false;
+          res.junction = false; res.ctx = CTX_NONE; res.enterPath = false;
           res.nextKind = k; res.nextM = bToJ; res.nextId = j;
           return res;
         }
-        res.kind = k; res.turnM = s - sCur; res.turnId = j; sFirst = s;
-        res.junction = false;
-        uint8_t inCls = activeRoute[j].cls;
-        uint8_t outCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
-        res.enterPath = (etaMode != 2 && outCls == 5 && inCls > 0 && inCls < 5);
-        for (int q = j; q <= j2; q++) if (activeRoute[q].xing >= 2) { res.junction = true; break; }
+        res.kind = kk; res.turnM = s - sCur; res.turnId = j; sFirst = s;
+        res.junction = false; res.ctx = ctx;
+        res.enterPath = (ctx == CTX_ENTER_PATH);
+        for (int q = j; q <= j2; q++) if ((activeRoute[q].xing & 3) >= 2) { res.junction = true; break; }
       } else {
-        res.nextKind = k; res.nextM = s - sFirst; res.nextId = j;
+        res.nextKind = kk; res.nextM = s - sFirst; res.nextId = j;
         return res;
       }
     }
@@ -3369,6 +3405,12 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
   res.kind = NAV_STRAIGHT;
   res.turnM = res.remainM;
   return res;
+}
+
+static bool navIsManeuver(const NavResult &nav) {
+  if (nav.kind == NAV_NONE || nav.kind == NAV_ARRIVE) return false;
+  if (nav.kind == NAV_STRAIGHT) return nav.ctx == CTX_CROSS;
+  return true;
 }
 
 static void dirIconLine(int cx, int cy, float s, const float *pt, int cnt, float hx, float hy, uint16_t col) {
@@ -3727,10 +3769,19 @@ static const char *voiceTurnClip(int kind) {
   }
 }
 
+// Fork and path hints use the extra context clips when they exist.
+static const char *voiceActionClip(int kind, uint8_t ctx) {
+  if (ctx == CTX_FORK) {
+    if (kind == NAV_SLIGHT_L && voiceHasClip("c_fork_l")) return "c_fork_l";
+    if (kind == NAV_SLIGHT_R && voiceHasClip("c_fork_r")) return "c_fork_r";
+  }
+  return voiceTurnClip(kind);
+}
+
 // How often to give a fresh reassurance prompt on a long leg (ms).
 static uint32_t voiceRemindMs() { return etaMode == 0 ? 60000u : (etaMode == 1 ? 45000u : 40000u); }
 // Say "then <next turn>" when two turns are this close together (metres).
-static double voiceThenM() { return etaMode == 0 ? 60.0 : (etaMode == 1 ? 250.0 : 1000.0); }
+static double voiceThenM() { return etaMode == 0 ? 35.0 : (etaMode == 1 ? 250.0 : 1000.0); }
 
 // Map a distance in metres to a spoken distance bucket. The same bucket
 // number drives "In X" prompts, "for X" straight prompts and reminders.
@@ -3804,17 +3855,19 @@ static void voiceEtaTick(const NavResult &nav) {
   if (M5Cardputer.Speaker.isPlaying()) return;
   if (now - voiceLastMs < 2200) return;
   double guard = etaMode == 2 ? 90.0 : 25.0;
-  if (nav.kind != NAV_STRAIGHT && nav.kind != NAV_NONE && nav.kind != NAV_ARRIVE &&
+  if (!voiceEtaForce && nav.kind != NAV_STRAIGHT && nav.kind != NAV_NONE && nav.kind != NAV_ARRIVE &&
       nav.turnM < turnNowM() + guard) return;
   int m = nav.etaMin;
   if (m < 1) m = 1;
   char nm[8];
   voiceEtaClip(m, nm, sizeof(nm));
-  if (!voiceHasClip("a_eta") || !voiceHasClip(nm)) { voiceEtaNext = -1; return; }
+  if (!voiceHasClip("a_eta") || !voiceHasClip(nm)) { voiceEtaNext = -1; voiceEtaForce = false; return; }
   if (voicePlay("a_eta", nm, nullptr, nullptr, "a_eta", nullptr)) {
     voiceEtaNext = -1;  // one time only
+    voiceEtaForce = false;
   } else if (voiceErr[0]) {
     voiceEtaNext = -1;
+    voiceEtaForce = false;
     showToast(voiceErr);
   }
 }
@@ -3823,6 +3876,7 @@ static void voiceTick(const NavResult &nav) {
   if (!voiceOn) return;
   uint32_t now = millis();
   int kind = nav.kind;
+  bool isCross = (kind == NAV_STRAIGHT && nav.ctx == CTX_CROSS);
   if (kind == NAV_NONE) { voiceLastKind = kind; return; }
   if (kind == NAV_ARRIVE) {
     voiceAlmost = false;
@@ -3838,7 +3892,7 @@ static void voiceTick(const NavResult &nav) {
   // One gentle warning just before the end, once the last turn is done.
   double warnM = etaMode == 0 ? 70.0 : (etaMode == 1 ? 140.0 : 300.0);
   if (nav.remainM > warnM + 200.0) voiceAlmost = false;
-  if (kind == NAV_STRAIGHT && !voiceAlmost && nav.remainM <= warnM && nav.remainM > 12.0) {
+  if (kind == NAV_STRAIGHT && !isCross && !voiceAlmost && nav.remainM <= warnM && nav.remainM > 12.0) {
     if (now - voiceLastMs >= 1500) {
       const char *c = voiceHasClip("a_almost") ? "a_almost"
                       : (destSide < 0 ? "a_dest_left" : (destSide > 0 ? "a_dest_right" : "a_arrive"));
@@ -3850,7 +3904,7 @@ static void voiceTick(const NavResult &nav) {
       }
     }
   }
-  if (kind == NAV_STRAIGHT) {
+  if (kind == NAV_STRAIGHT && !isCross) {
     bool newTurn = (voiceLastKind != NAV_STRAIGHT) || (nav.turnId != voiceLastTurn);
     if (newTurn) {
       if (now - voiceLastMs < 1500) return;
@@ -3874,7 +3928,8 @@ static void voiceTick(const NavResult &nav) {
     }
     return;
   }
-  const char *act = voiceTurnClip(kind);
+  const char *act = isCross ? (voiceHasClip("c_cross") ? "c_cross" : "a_straight")
+                            : voiceActionClip(kind, nav.ctx);
   if (!act) return;
   double d = nav.turnM;
   if (d > 20000.0) {
@@ -3892,6 +3947,9 @@ static void voiceTick(const NavResult &nav) {
   int bucket = voiceBucket(d, &dclip, &fclip);
   // A new turn is a new kind OR a new turn vertex (two lefts in a row count).
   bool newTurn = (kind != voiceLastKind) || (nav.turnId != voiceLastTurn);
+  // A new turn replaces an old prompt that is still playing (turn taken early).
+  if (voiceLastTurn >= 0 && nav.turnId != voiceLastTurn && M5Cardputer.Speaker.isPlaying())
+    M5Cardputer.Speaker.stop();
   bool closer = bucket < voiceLastBucket;
   bool keep = (kind == NAV_SLIGHT_L || kind == NAV_SLIGHT_R);
   bool remind = !newTurn && (now - voiceLastMs >= voiceRemindMs());
@@ -3911,9 +3969,10 @@ static void voiceTick(const NavResult &nav) {
     if (!newTurn && bucket > 1) return;
     if (!newTurn && bucket == voiceLastBucket) return;
     if (now - voiceLastMs < 1500) return;
-    bool pathAfter = nav.enterPath && !then && voiceHasClip("a_then") && voiceHasClip("a_straight");
+    const char *pc = voiceHasClip("c_footpath") ? "c_footpath" : (voiceHasClip("a_straight") ? "a_straight" : nullptr);
+    bool pathAfter = nav.enterPath && !then && pc && voiceHasClip("a_then");
     bool played = (bucket != 0 && then) ? voicePlay(act, "a_then", act2, nullptr, act, act2)
-                  : (pathAfter ? voicePlay(act, "a_then", "a_straight", nullptr, act, nullptr)
+                  : (pathAfter ? voicePlay(act, "a_then", pc, nullptr, act, nullptr)
                                : voicePlay(act, nullptr));
     if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
     voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
@@ -3923,7 +3982,8 @@ static void voiceTick(const NavResult &nav) {
   // then turn left." This is the Google/Apple style opening prompt after
   // the previous turn, then normal ">In 400 yards, turn left" updates follow.
   bool intro = newTurn && bucket >= 2 && fclip && voiceHasClip(fclip) &&
-               voiceHasClip("a_straight") && voiceHasClip("a_then");
+               voiceHasClip("a_straight") && voiceHasClip("a_then") &&
+               !then && !isCross && nav.ctx != CTX_TO_ROAD;
   if (!newTurn && !closer && !(remind && bucket >= 1)) return;
   if (now - voiceLastMs < 1500) return;
   bool walkCycle = etaMode != 2;
@@ -3936,9 +3996,16 @@ static void voiceTick(const NavResult &nav) {
   } else if (then) {
     // Close double turn: "In 200 yards, turn left, then turn right."
     played = voicePlay(dclip, act, "a_then", act2, dclip, act);
-  } else if (nav.enterPath && voiceHasClip("a_then") && voiceHasClip("a_straight")) {
-    // Entering a path: tell the walker to keep going after the turn.
-    played = voicePlay(dclip, act, "a_then", "a_straight", dclip, act);
+  } else if (nav.enterPath && voiceHasClip("a_then") && (voiceHasClip("c_footpath") || voiceHasClip("a_straight"))) {
+    // Entering a path: "Turn right, then take the footpath."
+    const char *pc = voiceHasClip("c_footpath") ? "c_footpath" : "a_straight";
+    played = voicePlay(dclip, act, "a_then", pc, dclip, act);
+  } else if (nav.ctx == CTX_TO_ROAD && voiceHasClip("c_to_road") && voiceHasClip("a_then")) {
+    // Leaving a path for a street: "In 50 yards, follow the path to the road,
+    // then turn right." Far prompts drop the distance so the 4-clip buffer
+    // limit is never exceeded.
+    if (bucket <= 2) played = voicePlay(dclip, "c_to_road", "a_then", act, dclip, act);
+    else played = voicePlay("c_to_road", "a_then", act, nullptr, act, nullptr);
   } else if (walkCycle && bucket <= 5 && nav.junction && voiceHasClip("a_next_junction")) {
     // Walking and cycling: name the junction so it is easy to follow.
     played = voicePlay(dclip, "a_next_junction", act, nullptr, dclip, act);
@@ -3982,6 +4049,7 @@ static void drawDirView() {
     case NAV_ARRIVE: msg = destSide < 0 ? "Dest left" : (destSide > 0 ? "Dest right" : "Arrived"); break;
     default: msg = "Go straight"; break;
   }
+  if (nav.ctx == CTX_CROSS) msg = "Cross road";
   uint16_t iconCol = (nav.kind == NAV_ARRIVE) ? C_HOME : (nav.kind == NAV_STRAIGHT ? fg : accent);
   uint16_t msgCol = (nav.kind == NAV_ARRIVE) ? C_HOME : (nav.kind == NAV_STRAIGHT ? fg : accent);
 
@@ -4661,15 +4729,13 @@ static void voicePromptNow() {
 static void playRerouteVoice() {
   if (!voiceOn) return;
   if (!voiceHasClip("a_rerouting")) return;
-  // Let any old prompt finish first, then say "Rerouting" and wait for the
-  // whole clip to play. Routing starts only after this returns, so SD work
-  // can never cut the voice off.
-  uint32_t t0 = millis();
-  while (M5Cardputer.Speaker.isPlaying() && millis() - t0 < 2500) { gnss.poll(); delay(10); }
-  if (M5Cardputer.Speaker.isPlaying()) return;
+  // Flush a stale prompt at once, then say "Rerouting" and wait for the whole
+  // clip to play. Routing starts only after this returns, so SD work cannot
+  // cut the voice off.
+  if (M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.stop();
   if (!voicePlay("a_rerouting", nullptr)) return;
   voiceLastMs = millis();
-  t0 = millis();
+  uint32_t t0 = millis();
   while (M5Cardputer.Speaker.isPlaying() && millis() - t0 < 2500) { gnss.poll(); delay(10); }
   delay(70);
   if (!M5Cardputer.Speaker.isPlaying() && voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
@@ -4776,6 +4842,7 @@ static void handleKeys() {
   // start voice guidance without waking the display. Keyboard keys wake it.
   if (M5Cardputer.BtnA.wasPressed()) {
     lastKeyMs = now;
+    if (peekActive) { peekActive = false; M5Cardputer.Display.setBrightness(BRIGHT[brightIdx]); }
     goCount++; goLastMs = now;
   }
   if (goCount && now - goLastMs > 650 && !M5Cardputer.BtnA.isPressed()) {
@@ -4785,6 +4852,7 @@ static void handleKeys() {
   }
   if (!kb.isPressed()) { swallowKey = false; prevKeys.clear(); return; }
   lastKeyMs = now;
+  if (peekActive) { peekActive = false; M5Cardputer.Display.setBrightness(BRIGHT[brightIdx]); }
   if (screenOff) {
     screenOff = false;
     swallowKey = true;
@@ -5554,7 +5622,7 @@ void loop() {
   // `now` above, and unsigned subtraction would underflow and sleep at once.
   uint32_t sleepNow = millis();
   if (!lastKeyMs) lastKeyMs = sleepNow;
-  if (!screenOff && SLEEP_OPTS[sleepIdx] && (int32_t)(sleepNow - lastKeyMs) > (int32_t)SLEEP_OPTS[sleepIdx]) {
+  if (!screenOff && !peekActive && SLEEP_OPTS[sleepIdx] && (int32_t)(sleepNow - lastKeyMs) > (int32_t)SLEEP_OPTS[sleepIdx]) {
     screenOff = true;
     M5Cardputer.Display.setBrightness(0);
     M5Cardputer.Display.sleep();
@@ -5593,15 +5661,26 @@ void loop() {
   }
   // Voice works on the map page and in direction mode, even while the screen is off.
   if (screenOff) {
-    if (voiceOn && motion.live() && !activeRoute.empty()) {
+    if (motion.live() && !activeRoute.empty()) {
       static uint32_t lastSleepVoiceMs = 0;
       if (voiceKick || now - lastSleepVoiceMs > 500) {
         lastSleepVoiceMs = now;
-        voiceKick = false;
         NavResult vn = computeNav(motion.lat(), motion.lon(), true);
-        voiceTick(vn);
-        voiceEtaTick(vn);
-        if (voiceErr[0]) { showToast(voiceErr); voiceErr[0] = 0; }
+        if (voiceOn) {
+          voiceKick = false;
+          voiceTick(vn);
+          voiceEtaTick(vn);
+          if (voiceErr[0]) { showToast(voiceErr); voiceErr[0] = 0; }
+        } else voiceKick = false;
+        // Auto-sleep peek: dim the screen on 50 m before a maneuver.
+        if (SLEEP_OPTS[sleepIdx] && navIsManeuver(vn) && vn.turnM > 0.0 && vn.turnM <= 50.0) {
+          screenOff = false;
+          peekActive = true;
+          peekUntilMs = now + 5000;
+          M5Cardputer.Display.wakeup();
+          M5Cardputer.Display.setBrightness(BRIGHT[brightIdx == 0 ? 0 : 1]);
+          dirty = true; lastBarDraw = 0; topBarValid = false; botBarValid = false;
+        }
       }
     } else voiceKick = false;
   } else if (voiceOn && page == 0 && motion.live() && !activeRoute.empty()) {
@@ -5617,6 +5696,35 @@ void loop() {
       if (voiceErr[0]) { showToast(voiceErr); voiceErr[0] = 0; }
     }
   } else voiceKick = false;
+  // Pocket double-tap: repeat the current maneuver and the ETA.
+  if (motion.takeTap()) {
+    if (voiceOn && activeRoute.size() >= 2 && motion.live() && !M5Cardputer.Speaker.isPlaying()) {
+      voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceAlmost = false;
+      voiceEtaNext = 0; voiceEtaForce = true;
+      voicePromptNow();
+    }
+  }
+  // Peek wake: stay dim while a maneuver is within 50 m, then sleep 5 s after
+  // the last one is passed. A key press cancels it (see handleKeys).
+  if (peekActive) {
+    static uint32_t lastPeekMs = 0;
+    if (now - lastPeekMs >= 400) {
+      lastPeekMs = now;
+      bool near = false;
+      if (motion.live() && !activeRoute.empty()) {
+        NavResult pn = computeNav(motion.lat(), motion.lon(), true);
+        near = navIsManeuver(pn) && pn.turnM > 0.0 && pn.turnM <= 50.0;
+      }
+      if (near) peekUntilMs = now + 5000;
+      else if ((int32_t)(now - peekUntilMs) >= 0) {
+        peekActive = false;
+        screenOff = true;
+        M5Cardputer.Display.setBrightness(0);
+        M5Cardputer.Display.sleep();
+        topBarValid = false; botBarValid = false;
+      }
+    }
+  }
   // Route checks are heavy on long routes. Run them 2.5 times a second,
   // not every loop tick. A 5 ms loop stays free for keys and the screen.
   static uint32_t lastNavCheckMs = 0;

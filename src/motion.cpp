@@ -31,6 +31,12 @@ void MotionFusion::begin() {
   }
 }
 
+bool MotionFusion::takeTap() {
+  if (!tapPending_) return false;
+  tapPending_ = false;
+  return true;
+}
+
 void MotionFusion::update(uint32_t now, const GnssFix &fix) {
   // ---- 1. Time step ----
   uint32_t us = micros();
@@ -52,6 +58,28 @@ void MotionFusion::update(uint32_t now, const GnssFix &fix) {
       gx = d.gyro.x;  gy = d.gyro.y;  gz = d.gyro.z;
       float an = sqrtf(ax * ax + ay * ay + az * az);
       imuSample = (an > 0.3f && an < 4.0f);
+      // Pocket double-tap: two sharp Z-axis jerks 80..450 ms apart.
+      // A 1.6 s cooldown after a tap rejects walking steps and extra bumps.
+      if (!accZInit_) { lastAccZ_ = az; accZInit_ = true; }
+      float azJerk = fabsf(az - lastAccZ_);
+      lastAccZ_ = az;
+      if ((int32_t)(now - tapCooldownUntil_) >= 0) {
+        if (imuSample && azJerk > 0.75f) {
+          if ((int32_t)(now - lastImpulseMs_) >= 70) {
+            lastImpulseMs_ = now;
+            if (firstJerk_ && now - firstJerkMs_ >= 80 && now - firstJerkMs_ <= 450) {
+              tapPending_ = true;
+              firstJerk_ = false;
+              tapCooldownUntil_ = now + 1600;
+            } else {
+              firstJerk_ = true;
+              firstJerkMs_ = now;
+            }
+          }
+        } else if (firstJerk_ && now - firstJerkMs_ > 650) {
+          firstJerk_ = false;  // single jerk (step or bump): ignore
+        }
+      }
     }
   }
 

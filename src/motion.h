@@ -29,6 +29,8 @@ class MotionFusion {
   float altitude() const { return alt_; }
   float hdop() const { return hdop_; }
   uint32_t fixAgeMs() const { return fixAgeMs_; }
+  // True once after a pocket double-tap (two sharp Z-axis jerks).
+  bool takeTap();
 
  private:
   bool imuOk_ = false;
@@ -69,4 +71,12 @@ class MotionFusion {
   float lastRawSpeed_ = 0;
   bool haveRawSpeed_ = false;
   int jumpRejects_ = 0;
+  // Pocket double-tap detector (sharp Z-axis jerk pair, step cooldown).
+  float lastAccZ_ = 0;
+  bool accZInit_ = false;
+  bool firstJerk_ = false;
+  bool tapPending_ = false;
+  uint32_t firstJerkMs_ = 0;
+  uint32_t lastImpulseMs_ = 0;
+  uint32_t tapCooldownUntil_ = 0;
 };
