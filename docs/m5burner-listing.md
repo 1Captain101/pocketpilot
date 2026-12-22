@@ -112,3 +112,76 @@ Target: M5Stack Cardputer ADV (ESP32-S3, 8 MB flash)
 
 Please add O-NAV to the LauncherHub OTA list. It is already published on WebBurner.
 ```
+
+---
+
+# O-NAV-Sync entry (upload as a second firmware)
+
+WebBurner entries hold one app each. O-NAV-Sync is a separate app, so make a new entry for it.
+
+## Files
+
+| File | Root path | Download link |
+|---|---|---|
+| Firmware package | `/O-NAV-Sync-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/O-NAV-Sync-merged.bin |
+| Cover image | `/m5burner-cover-sync.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/m5burner-cover-sync.png |
+
+## Fields
+
+**Firmware name**
+```
+O-NAV-Sync — Offline map downloader for O-NAVIGATION
+```
+
+**Category:** pick **Navigation & Tracking** only.
+
+**Supported devices:** pick **Cardputer-Adv** only.
+
+**Firmware description** (Markdown mode)
+```markdown
+O-NAV-Sync is the companion app for O-NAVIGATION PocketPilot. It downloads map tiles, places, and roads over WiFi straight to the Cardputer SD card. No computer and no Python needed.
+
+**New users:** install [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html) first if your Cardputer does not have it. Install O-NAV and O-NAV-Sync with M5Launcher so both apps stay side by side. This WebBurner file is a full USB flash of O-NAV-Sync only. The main O-NAV app is a separate entry. Files and instructions: [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0).
+
+- 2.4 GHz WiFi setup with network scan
+- Choose the centre: O-NAV Sync point, GPS location, or type a latitude and longitude
+- Map tiles: 1–20 km radius, zoom Z14–Z19. Default: 5 km, Z17
+- Places for search and Near me: 1–10 km
+- Roads for routing: 1–3 km for detailed streets, 10–50 km for main roads
+- Saves everything to `/map` on the SD card for O-NAV to use at once
+
+**Hardware:** M5Stack Cardputer ADV, a FAT32 microSD card, and a 2.4 GHz WiFi network with internet access.
+
+**First start:**
+1. Copy `voice.pak` to `/map/voice.pak` on the SD card.
+2. Install O-NAV-Sync and O-NAV with M5Launcher.
+3. Run O-NAV-Sync. Press **4** for WiFi setup, then **1** Map tiles, **2** Places for an area, and **3** Roads for an area. Press **Enter** to download each one.
+4. Run O-NAV. Go outside, wait for a GPS fix, and pick a place.
+
+Map data is not included. O-NAV-Sync downloads only the area you choose. O-NAV does not need WiFi after that. Open source under the MIT licence.
+
+![O-NAV-Sync](https://raw.githubusercontent.com/1Captain101/pocketpilot/main/docs/m5burner-cover-sync.png)
+```
+
+**Version**
+```
+v1.0.0
+```
+
+**Project Link**
+```
+https://github.com/1Captain101/pocketpilot
+```
+
+**Version description**
+```
+First public release: WiFi map downloader for O-NAVIGATION. Downloads map tiles, places, and roads to the SD card for O-NAV.
+```
+
+**Firmware package:** choose `O-NAV-Sync-merged.bin`. Use `0x0` if it asks for an address.
+
+**Cover:** upload `m5burner-cover-sync.png`.
+
+**Visibility:** pick **Public**.
+
+Then click **Upload**. It will show **Pending** until M5Stack reviews it.
