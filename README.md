@@ -105,6 +105,8 @@ There are three files. You can download all of them from the **Releases** page, 
 
 **Map data is not included.** You download your own area straight to the SD card with **O-NAV-Sync**. You do not need a computer or Python for this. O-NAV does not download maps itself; Sync is the separate companion firmware that does that job.
 
+**New to Sync?** Read the step-by-step beginner guide: [docs/sync-guide.md](docs/sync-guide.md). It explains every key, what to expect, and how to fix common problems.
+
 ### What you need
 
 - An M5Stack **Cardputer ADV** with the **Cap LoRa-1262** GNSS cap.

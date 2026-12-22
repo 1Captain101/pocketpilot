@@ -141,7 +141,7 @@ O-NAV-Sync — Offline map downloader for O-NAVIGATION
 ```markdown
 O-NAV-Sync is the companion app for O-NAVIGATION PocketPilot. It downloads map tiles, places, and roads over WiFi straight to the Cardputer SD card. No computer and no Python needed.
 
-**New users:** install [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html) first if your Cardputer does not have it. Install O-NAV and O-NAV-Sync with M5Launcher so both apps stay side by side. This WebBurner file is a full USB flash of O-NAV-Sync only. The main O-NAV app is a separate entry. Files and instructions: [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0).
+**New users:** read the [O-NAV-Sync beginner guide](https://github.com/1Captain101/pocketpilot/blob/main/docs/sync-guide.md). It shows every key and what to expect. Install [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html) first if your Cardputer does not have it, then install O-NAV and O-NAV-Sync with M5Launcher so both apps stay side by side. This WebBurner file is a full USB flash of O-NAV-Sync only. The main O-NAV app is a separate entry. Files: [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0).
 
 - 2.4 GHz WiFi setup with network scan
 - Choose the centre: O-NAV Sync point, GPS location, or type a latitude and longitude
