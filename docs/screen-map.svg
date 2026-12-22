@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 240 135">
+  <defs>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="mapclip"><rect x="1" y="13" width="238" height="109"/></clipPath>
+    <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <rect width="6" height="6" fill="#0f1c16"/>
+      <rect width="2" height="6" fill="#13261d"/>
+    </pattern>
+  </defs>
+  <rect x="1" y="1" width="238" height="133" rx="12" fill="#080808" stroke="#292c29" stroke-width="2" filter="url(#glow)"/>
+
+  <!-- top bar: FIX SatX/Y, zoom, clock, battery -->
+  <rect x="1" y="1" width="238" height="12" rx="6" fill="#101418"/>
+  <g font-family="DejaVu Sans Mono, monospace" font-size="6.4" font-weight="700">
+    <text x="4" y="9.4" fill="#41ff41">FIX Sat9/24</text>
+    <text x="72" y="9.4" fill="#7bbeff"> Z16</text>
+    <text x="235" y="9.4" text-anchor="end" fill="#ffffff">14:32 86%</text>
+  </g>
+
+  <!-- map -->
+  <g clip-path="url(#mapclip)">
+    <rect x="1" y="13" width="238" height="109" fill="#0c1217"/>
+    <!-- generic park -->
+    <path d="M118 13 H238 V88 C208 96 187 82 166 88 C146 94 128 84 121 68 C112 48 113 28 118 13 Z" fill="url(#hatch)" stroke="#1d3a2b" stroke-width="1"/>
+    <!-- generic blocks -->
+    <g fill="#121b22">
+      <rect x="8" y="22" width="42" height="30" rx="2"/>
+      <rect x="58" y="20" width="38" height="24" rx="2"/>
+      <rect x="8" y="62" width="30" height="34" rx="2"/>
+      <rect x="46" y="56" width="42" height="22" rx="2"/>
+      <rect x="46" y="86" width="36" height="32" rx="2"/>
+      <rect x="140" y="96" width="72" height="22" rx="2"/>
+    </g>
+    <g fill="#16232b">
+      <rect x="160" y="26" width="42" height="28" rx="2"/>
+      <rect x="164" y="62" width="34" height="20" rx="2"/>
+    </g>
+    <!-- generic streets -->
+    <g fill="none" stroke-linecap="round">
+      <path d="M0 55 H240" stroke="#26343d" stroke-width="8"/>
+      <path d="M52 13 V122" stroke="#26343d" stroke-width="7"/>
+      <path d="M116 60 C136 58 146 44 146 13" stroke="#26343d" stroke-width="6"/>
+      <path d="M0 106 C42 104 78 100 132 102 S196 94 240 90" stroke="#26343d" stroke-width="6"/>
+      <path d="M4 55 H236" stroke="#344752" stroke-width="1" stroke-dasharray="6 5"/>
+      <path d="M0 106 C42 104 78 100 132 102 S196 94 240 90" stroke="#344752" stroke-width="1" stroke-dasharray="6 5"/>
+    </g>
+    <!-- park path -->
+    <path d="M118 70 C142 62 164 74 186 34 C198 16 220 22 238 16" fill="none" stroke="#2b5d45" stroke-width="4" stroke-linecap="round"/>
+    <!-- generic labels only -->
+    <g font-family="DejaVu Sans, Arial, sans-serif" font-size="4.6" font-weight="700" fill="#627994">
+      <text x="20" y="51">HIGH STREET</text>
+      <text x="176" y="22" fill="#52dea4">CITY PARK</text>
+    </g>
+    <!-- route: dark casing + bright green line, as in drawMapView -->
+    <path d="M22 118 C34 104 40 80 52 55 H96 C120 55 126 58 140 46 C156 32 162 30 184 26" fill="none" stroke="#000000" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M22 118 C34 104 40 80 52 55 H96 C120 55 126 58 140 46 C156 32 162 30 184 26" fill="none" stroke="#00ff00" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- position arrow: red triangle with white outline (drawMarker) -->
+    <g transform="translate(56 49)">
+      <path d="M0 -9 L6 6 L0 3.2 L-6 6 Z" fill="#ff0000" stroke="#ffffff" stroke-width="1"/>
+    </g>
+    <!-- destination pin: blue pin with label, as in drawMapView -->
+    <g transform="translate(184 26)">
+      <path d="M-4 -8 L4 -8 L0 0 Z" fill="#5aa1ff"/>
+      <circle cx="0" cy="-10" r="5" fill="#5aa1ff"/>
+      <circle cx="0" cy="-10" r="2" fill="#ffffff"/>
+      <rect x="-22" y="4" width="40" height="11" rx="2" fill="#101418" stroke="#292c29" stroke-width="0.5"/>
+      <text x="-17" y="12" font-family="DejaVu Sans Mono, monospace" font-size="6" font-weight="700" fill="#5aa1ff">Lidl</text>
+    </g>
+    <!-- scale bar: bottom-left of the map view (drawScaleBar) -->
+    <g>
+      <rect x="1" y="107" width="62" height="14" rx="4" fill="#101010" stroke="#4d514d" stroke-width="0.7"/>
+      <path d="M4 115 H34 M4 112 V118 M34 112 V118" fill="none" stroke="#8b8d8b" stroke-width="0.8"/>
+      <text x="37" y="117.5" font-family="DejaVu Sans Mono, monospace" font-size="6" fill="#8b8d8b">100yd</text>
+    </g>
+  </g>
+
+  <!-- bottom bar: guidance line and Walk mode in mint -->
+  <rect x="1" y="122" width="238" height="12" rx="6" fill="#101418"/>
+  <text x="4" y="130.4" font-family="DejaVu Sans Mono, monospace" font-size="6.1" font-weight="700" fill="#00ff00">Left NOW  then Right  0.4mi</text>
+  <text x="235" y="130.4" text-anchor="end" font-family="DejaVu Sans Mono, monospace" font-size="6.1" font-weight="700" fill="#52dea4">Walk</text>
+</svg>

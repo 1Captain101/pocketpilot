@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 240 135">
+  <defs>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect x="1" y="1" width="238" height="133" rx="12" fill="#080808" stroke="#292c29" stroke-width="2" filter="url(#glow)"/>
+
+  <!-- brand + status -->
+  <text x="10" y="11" font-family="DejaVu Sans, Arial, sans-serif" font-size="10.5" font-weight="800" fill="#ffd600">O-NAV</text>
+  <text x="74" y="10.5" font-family="DejaVu Sans Mono, monospace" font-size="6.4" font-weight="700" fill="#8b8d8b">14:32  86%</text>
+  <g transform="translate(188 5)" fill="#41ff41">
+    <rect x="0" y="5" width="2.4" height="4" rx="0.6"/>
+    <rect x="4" y="3.5" width="2.4" height="5.5" rx="0.6"/>
+    <rect x="8" y="2" width="2.4" height="7" rx="0.6"/>
+    <rect x="12" y="0.5" width="2.4" height="8.5" rx="0.6"/>
+    <rect x="16" y="0" width="2.4" height="9" rx="0.6"/>
+  </g>
+  <text x="232" y="11" text-anchor="end" font-family="DejaVu Sans Mono, monospace" font-size="6.4" font-weight="700" fill="#41ff41">FIX 9 sats</text>
+
+  <!-- rows -->
+  <g font-family="DejaVu Sans, Arial, sans-serif">
+    <!-- selected: Explore -->
+    <rect x="10" y="22" width="220" height="22" rx="10" fill="#ffd600"/>
+    <text x="26" y="36.5" font-size="10" font-weight="800" fill="#080808">Explore</text>
+    <path d="M61 29 L61 38 L67 33.5 Z" fill="#080808"/>
+    <rect x="197" y="25" width="24" height="16" rx="6" fill="#080808"/>
+    <text x="209" y="36.5" text-anchor="middle" font-size="8.5" font-weight="800" fill="#ffd600">1</text>
+
+    <!-- Near me -->
+    <rect x="10" y="46" width="220" height="22" rx="10" fill="#101418" stroke="#292c29"/>
+    <rect x="14" y="50" width="3" height="14" rx="1.5" fill="#52dea4"/>
+    <text x="26" y="60.5" font-size="10" font-weight="800" fill="#ffffff">Near me</text>
+    <rect x="197" y="49" width="24" height="16" rx="6" fill="#1c242b"/>
+    <text x="209" y="60.5" text-anchor="middle" font-size="8.5" font-weight="800" fill="#52dea4">2</text>
+
+    <!-- Go to -->
+    <rect x="10" y="70" width="220" height="22" rx="10" fill="#101418" stroke="#292c29"/>
+    <rect x="14" y="74" width="3" height="14" rx="1.5" fill="#ff9539"/>
+    <text x="26" y="84.5" font-size="10" font-weight="800" fill="#ffffff">Go to</text>
+    <rect x="197" y="73" width="24" height="16" rx="6" fill="#1c242b"/>
+    <text x="209" y="84.5" text-anchor="middle" font-size="8.5" font-weight="800" fill="#ff9539">3</text>
+  </g>
+
+  <!-- hint -->
+  <text x="120" y="106" text-anchor="middle" font-family="DejaVu Sans Mono, monospace" font-size="6" fill="#627994">Enter: open   ; . pick   Del: map</text>
+</svg>

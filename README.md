@@ -21,6 +21,21 @@ Walk, cycle, or drive with spoken turn-by-turn prompts in your pocket. The scree
 
 ---
 
+## A look at O-NAV
+
+<p align="center">
+  <img src="docs/screen-map.svg" alt="O-NAV map screen with a yellow route" width="49%">
+  <img src="docs/screen-direction.svg" alt="O-NAV direction screen: Take footpath in 50 yd" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screen-home.svg" alt="O-NAV home screen: Explore, Near me, Go to" width="49%">
+  <img src="docs/screen-saved.svg" alt="O-NAV Saved and Recent screen with Sync point" width="49%">
+</p>
+
+<p align="center"><em>Screen mockups drawn from the real O-NAV layout, labels, and colours. They are illustrations, not photographs of the device.</em></p>
+
+---
+
 ## Why O-NAV?
 
 - **100% offline.** No internet, no mobile data, no cloud.
