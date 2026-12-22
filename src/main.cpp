@@ -2571,7 +2571,9 @@ static void drawAtlasView() {
   if (pinValid && atlasXY(pinLat, pinLon, sx, sy)) view.fillCircle((int)sx, (int)sy, 2, 0x5D1F);
   double ol, on;
   if (havePos(ol, on) && atlasXY(ol, on, sx, sy)) {
-    view.fillCircle((int)sx, (int)sy, 2, C_ME);
+    // Same rule as the street map: red dot with a live fix, grey dot without.
+    uint16_t mc = motion.live() ? C_ME : C_DIM;
+    view.fillCircle((int)sx, (int)sy, 2, mc);
     view.drawCircle((int)sx, (int)sy, 4, 0xFFFF);
   }
 }
