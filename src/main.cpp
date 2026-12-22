@@ -3004,19 +3004,19 @@ static void drawHelpView() {
   view.fillSprite(H_BG);
   drawHeader("Help");
   view.setFont(&fonts::Font0);
-  static const char *keys[] = {"= -", "; . , /", "F", "Enter", "Space", "R", "V  E  U", "1 2 3", "4 5 6", "G", "J J  K K", "Del"};
+  static const char *keys[] = {"=  -", "; . , /", "F", "Enter", "Space", "R", "V  E  U", "1 2 3", "4 5 6", "G  J  K"};
   static const char *what[] = {"zoom in / out", "pan the map", "where I am", "place menu / go", "route to map centre",
                                "guide on / off", "voice / mode / units", "Explore / Near me / Go to",
-                               "Saved / Settings / Info", "route home", "set home / set work", "back"};
-  int y = 21;
-  for (int i = 0; i < 12; i++) {
+                               "Saved / Settings / Info", "home route / set home, work"};
+  int y = 20;
+  for (int i = 0; i < 10; i++) {
     view.setTextColor(H_SUBTLE);
     view.setCursor(10, y);
     view.print(keys[i]);
     view.setTextColor(H_TEXT);
     view.setCursor(78, y);
     view.print(what[i]);
-    y += 8;
+    y += 9;
   }
 }
 
@@ -4180,7 +4180,7 @@ static void drawHomeView() {
   int n = homeRowCount();
   if (homeSel >= n) homeSel = n - 1;
   if (homeSel < 0) homeSel = 0;
-  const int x0 = 10, cw = SCR_W - 20, ch = 24, gap = 2, y0 = 15;
+  const int x0 = 10, cw = SCR_W - 20, ch = 22, gap = 2, y0 = 22;
   static const uint16_t rowTone[] = {H_CYAN, H_MINT, H_ORANGE, H_VIOLET};
   for (int r = 0; r < n; r++) {
     int y = y0 + r * (ch + gap);
@@ -4188,25 +4188,25 @@ static void drawHomeView() {
     uint16_t tone = rowTone[r % 4];
     if (sel) {
       view.fillSmoothRoundRect(x0, y, cw, ch, 10, H_ACCENT);
-      view.fillSmoothRoundRect(x0 + cw - 32, y + 4, 22, 16, 6, H_BG);
+      view.fillSmoothRoundRect(x0 + cw - 32, y + 3, 22, 16, 6, H_BG);
       view.setTextColor(H_ACCENT);
     } else {
       view.fillSmoothRoundRect(x0, y, cw, ch, 10, H_PANEL);
       view.drawRoundRect(x0, y, cw, ch, 10, H_LINE);
-      view.fillSmoothRoundRect(x0 + 4, y + 5, 3, ch - 10, 1, tone);
-      view.fillSmoothRoundRect(x0 + cw - 32, y + 4, 22, 16, 6, H_PANEL2);
+      view.fillSmoothRoundRect(x0 + 4, y + 4, 3, ch - 8, 1, tone);
+      view.fillSmoothRoundRect(x0 + cw - 32, y + 3, 22, 16, 6, H_PANEL2);
       view.setTextColor(tone);
     }
     view.setFont(&fonts::Font0);
-    view.setCursor(x0 + cw - 26, y + 8);
+    view.setCursor(x0 + cw - 26, y + 7);
     view.print(homeRowKey(r));
     view.setFont(&fonts::FreeSansBold9pt7b);
     view.setTextColor(sel ? H_BG : H_TEXT);
-    view.setCursor(x0 + 16, y + 4);
+    view.setCursor(x0 + 16, y + 3);
     view.print(homeRowLabel(r));
     if (sel) {
       int cx = x0 + 14 + view.textWidth(homeRowLabel(r)) + 8;
-      view.fillTriangle(cx, y + 9, cx, y + 18, cx + 6, y + 13, H_BG);
+      view.fillTriangle(cx, y + 7, cx, y + 16, cx + 6, y + 12, H_BG);
     }
   }
   view.setFont(&fonts::Font0);
@@ -4952,14 +4952,26 @@ static void handleKeys() {
       case ',': if (page == 0) panBy(-step * 3 / 2, 0); break;
       case '/': if (page == 0) panBy(step * 3 / 2, 0); break;
       case '=': case '+':
-        // Zoom in by hand around the centre. F jumps to where I am.
+        // Zoom in by hand. When leaving the atlas while still following,
+        // use my current position so the street map opens on me.
         dirMode = false;
         if (page) {
-          page = 0; vLevel = min(vLevel + 1, MAX_LEVEL);
+          page = 0;
+          bool fromAtlas = isGlobe(vLevel);
+          vLevel = min(vLevel + 1, MAX_LEVEL);
           if (isGlobe(vLevel)) clampAtlasCenter();
+          else if (fromAtlas && follow) {
+            double a, b;
+            if (havePos(a, b)) { vLat = a; vLon = b; }
+          }
           dirty = true;
         } else {
+          bool fromAtlas = isGlobe(vLevel);
           setLevel(vLevel + 1);
+          if (fromAtlas && !isGlobe(vLevel) && follow) {
+            double a, b;
+            if (havePos(a, b)) { vLat = a; vLon = b; dirty = true; }
+          }
         }
         break;
       case '-': case '_':
@@ -4985,7 +4997,13 @@ static void handleKeys() {
       default:
         if (repeat) break;
         switch (c) {
-          case '0': dirMode = false; page = 0; follow = true; setLevel(0); dirty = true; break;
+          case '0':
+            dirMode = false; page = 0; follow = true;
+            {
+              double a, b;
+              if (havePos(a, b)) { vLat = a; vLon = b; }
+            }
+            setLevel(0); dirty = true; break;
           case 'b': case 'B':
             brightIdx = (brightIdx + 1) % 4;
             M5Cardputer.Display.setBrightness(BRIGHT[brightIdx]);
