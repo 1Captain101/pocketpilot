@@ -55,7 +55,7 @@ If the password fails, check the password and make sure the network is **2.4 GHz
 2. Pick the centre of your map:
    - **Map app point:** the place you saved with `P` in O-NAV (the Sync point). This only appears if you have saved one.
    - **Use my location (GPS):** uses the GNSS cap. Put the Cardputer near a window or outside and wait for **GPS fix found**. Press `Enter` to use it.
-   - **A preset place:** if present in `/map/places.txt`.
+   - **A preset place:** if present in `/map/presets.txt`.
    - **Type lat, lon:** type latitude, press `Enter`, type longitude, press `Enter`. Use digits, `-`, and `.` only.
 3. On **Area & zoom**, choose the size and detail:
    - `;` and `.` choose the row: **Radius** or **Max Z**.
