@@ -108,6 +108,8 @@ There are three files. You can download all of them from the **Releases** page, 
 
 **WebBurner and M5Launcher OTA:** the catalog upload cover, listing text, and check steps are in [`docs/m5burner-listing.md`](docs/m5burner-listing.md).
 
+**Install from M5Launcher OTA:** O-NAV is now in the M5Launcher OTA list. Open **M5Launcher → OTA**, search **O-NAV**, and install **v1.0.0**. O-NAV-Sync is a separate app. Use the SD card steps below, or search for it in OTA when it is listed.
+
 **Map data is not included.** You download your own area straight to the SD card with **O-NAV-Sync**. You do not need a computer or Python for this. O-NAV does not download maps itself; Sync is the separate companion firmware that does that job.
 
 **New to Sync?** Read the step-by-step beginner guide: [docs/sync-guide.md](docs/sync-guide.md). It explains every key, what to expect, and how to fix common problems.
