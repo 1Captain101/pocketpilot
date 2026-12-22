@@ -5213,27 +5213,38 @@ static void splash(const char *msg) {
   auto &d = M5Cardputer.Display;
   const uint16_t bg = 0x08E7;      // dark navy blue
   const uint16_t accent = 0xFEA0;  // signal yellow
-  d.fillScreen(bg);
-  // Thin yellow brand rule above the title.
-  d.fillRect(18, 22, 204, 2, accent);
-  d.setTextColor(accent);
-  d.setFont(&fonts::FreeSansBold12pt7b);
-  d.setCursor((d.width() - d.textWidth("O-NAVIGATION")) / 2, 33);
-  d.print("O-NAVIGATION");
-  d.setFont(&fonts::FreeSans9pt7b);
-  d.setTextColor(0x7DFF);
-  d.setCursor((d.width() - d.textWidth("Offline GPS map")) / 2, 58);
-  d.print("Offline GPS map");
-  d.setTextColor(0x8C71);
-  d.setCursor((d.width() - d.textWidth("Loading...")) / 2, 78);
-  d.print("Loading...");
-  if (msg && msg[0]) {
+  const uint16_t soft = 0x7DFF;    // soft cyan
+  const uint16_t tag = 0x9CF7;     // muted steel cyan
+  static bool baseDrawn = false;
+  const int W = d.width(), H = d.height();
+  if (!baseDrawn) {
+    baseDrawn = true;
+    d.fillScreen(bg);
+    // Ring border: yellow outer ring with a quiet inner ring.
+    d.drawRoundRect(5, 5, W - 10, H - 10, 18, accent);
+    d.drawRoundRect(8, 8, W - 16, H - 16, 15, 0x1D8A);
+    // Small yellow rule over the brand.
+    d.fillSmoothRoundRect(W / 2 - 18, 25, 36, 3, 2, accent);
+    d.setFont(&fonts::FreeSansBold12pt7b);
+    d.setTextColor(0xFFFF);
+    d.setCursor((W - d.textWidth("O-NAV")) / 2, 34);
+    d.print("O-NAV");
     d.setFont(&fonts::FreeSans9pt7b);
-    d.setTextColor(0x7DFF);  // soft cyan status line
-    d.setCursor(19, 104);
+    d.setTextColor(tag);
+    d.setCursor((W - d.textWidth("Offline GPS map")) / 2, 61);
+    d.print("Offline GPS map");
+    // Hairline between brand and status.
+    d.drawFastHLine(W / 2 - 46, 83, 92, 0x1D8A);
+  }
+  // Update only the status line, so there is no screen flash between steps.
+  d.fillRect(14, 96, W - 28, 20, bg);
+  if (msg && msg[0]) {
+    bool warn = !strncmp(msg, "No ", 3) || !strncmp(msg, "Out ", 4);
+    d.setFont(&fonts::FreeSans9pt7b);
+    d.setTextColor(warn ? accent : soft);
+    d.setCursor((W - d.textWidth(msg)) / 2, 100);
     d.print(msg);
   }
-  d.drawRect(0, 0, d.width() - 1, d.height() - 1, accent);  // thin outer frame
 }
 
 void setup() {
