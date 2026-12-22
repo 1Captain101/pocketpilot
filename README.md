@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.svg" alt="O-NAV PocketPilot — offline GPS for M5Stack Cardputer ADV" width="100%">
+  <img src="docs/banner.svg" alt="O-NAVIGATION — O-NAV PocketPilot — offline GPS for M5Stack Cardputer ADV" width="100%">
 </p>
 
 <p align="center">
@@ -9,11 +9,11 @@
   <img src="https://img.shields.io/badge/network-100%25%20offline-31e981?style=flat-square" alt="100% offline">
 </p>
 
-<h1 align="center">O-NAV — PocketPilot</h1>
+<h1 align="center">O-NAVIGATION — PocketPilot</h1>
 
 <h3 align="center">Your city in your pocket. No phone. No signal. No cloud.</h3>
 
-**O-NAV** is the firmware. **PocketPilot** is the idea: it turns an **M5Stack Cardputer ADV** into a complete, offline GPS navigator that talks you through the walk, keeps your hands free, and asks nothing of your phone or the cloud.
+**O-NAVIGATION** (short name **O-NAV**) is the firmware. **PocketPilot** is the idea: it turns an **M5Stack Cardputer ADV** into a complete, offline GPS navigator that talks you through the walk, keeps your hands free, and asks nothing of your phone or the cloud.
 
 Maps, search, routing, and voice guidance all live on the device and its SD card. There is no account, no subscription, no data plan, and no server. It works in a park, on a plane, or anywhere the signal drops.
 
