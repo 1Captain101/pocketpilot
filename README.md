@@ -29,7 +29,7 @@ Walk, cycle, or drive with spoken turn-by-turn prompts in your pocket. The scree
 - **Made for walkers.** Hidden footpath entrances, park forks, and short back-to-back turns get their own cues.
 - **Pocket-friendly.** Auto-sleep, dim wake before a manoeuvre, and pocket double-tap to repeat.
 - **One device, three modes.** Walk, Cycle, and Drive each get the right speed, timing, and prompts.
-- **No lock-in.** Bring your own map area and build it with the included tools.
+- **Both apps side by side.** Newer M5Launcher keeps O-NAV and O-NAV-Sync as separate apps, so switching to Sync for new maps takes seconds. No computer needed.
 - **Open source.** Inspect it, change it, improve it, and share it.
 
 ---
@@ -104,6 +104,8 @@ Sync is a small firmware that runs on the Cardputer. It saves the map files to t
 7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets. Larger areas (10–50 km) save main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
 8. Wait for the "saved" message. Press **Enter** or **Tab** to go back.
 9. Install the main firmware: put `O-NAV.bin` on the SD card, then **Launcher → SD → `O-NAV.bin` → Install**.
+
+**Both apps stay on the device.** Newer M5Launcher can keep O-NAV and O-NAV-Sync installed side by side as separate apps. Open O-NAV for navigation, and switch back to O-NAV-Sync whenever you want more maps. No computer and no reflashing needed. If your launcher keeps only one app at a time, just install O-NAV again after the Sync download.
 
 That is it. The map data stays on the SD card. You can run Sync again later to add another area. You do not need Sync after the download unless you want more map data.
 
