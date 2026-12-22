@@ -160,7 +160,9 @@ O-NAV-Sync is the companion app for O-NAVIGATION PocketPilot. It downloads map t
 
 Map data is not included. O-NAV-Sync downloads only the area you choose. O-NAV does not need WiFi after that. Open source under the MIT licence.
 
-![O-NAV-Sync](https://raw.githubusercontent.com/1Captain101/pocketpilot/main/docs/m5burner-cover-sync.png)
+*Screen illustration drawn from the real O-NAV-Sync layout, not a photograph.*
+
+![O-NAV-Sync home screen](https://raw.githubusercontent.com/1Captain101/pocketpilot/main/docs/screen-sync.png)
 ```
 
 **Version**
