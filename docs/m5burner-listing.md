@@ -27,8 +27,10 @@ Download links:
 
 **Firmware name**
 ```
-O-NAVIGATION PocketPilot — Offline GPS for Cardputer ADV
+ONAV PocketPilot Offline GPS for Cardputer ADV
 ```
+
+Use only plain letters, numbers, and spaces. Do not use `-` or `—`. The Cardputer Launcher font shows those as broken characters.
 
 **Category**
 Pick **Navigation & Tracking** only.
@@ -95,13 +97,13 @@ Then click **Upload**. The entry will show **Pending** until M5Stack approves it
 Send the entry link to the project owner. When it is live, check LauncherHub:
 
 ```
-curl "https://api.launcherhub.net/firmwares?category=cardputer&q=O-NAV"
+curl "https://api.launcherhub.net/firmwares?category=cardputer-adv&q=ONAV"
 ```
 
 WebBurner entries do not always appear in LauncherHub by themselves. If O-NAV is missing after 24 hours, open an issue at https://github.com/bmorcelli/Launcher/issues with this text:
 
 ```
-Title: Add O-NAVIGATION PocketPilot to LauncherHub OTA catalog (Cardputer ADV)
+Title: Add ONAV PocketPilot to LauncherHub OTA catalog (Cardputer ADV)
 
 Project: O-NAVIGATION — PocketPilot
 Repository: https://github.com/1Captain101/pocketpilot
@@ -130,7 +132,7 @@ WebBurner entries hold one app each. O-NAV-Sync is a separate app, so make a new
 
 **Firmware name**
 ```
-O-NAV-Sync — Offline map downloader for O-NAVIGATION
+ONAV Sync Map Downloader for ONAV
 ```
 
 **Category:** pick **Navigation & Tracking** only.
