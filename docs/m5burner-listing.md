@@ -2,14 +2,21 @@
 
 Follow this list from the top. Do not upload `voice.pak`, `O-NAV-Sync.bin`, or `O-NAV.bin` to WebBurner. Those files stay on the GitHub release page so users can download them.
 
-## 1. Download these files to your computer
+## 1. Files to upload
 
-| File | Link | Use |
+All files are in the Linux root folder `/` and on the release page.
+
+| File | Root path | Use |
 |---|---|---|
-| `O-NAV-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/O-NAV-merged.bin | Upload as the firmware package. |
-| `m5burner-cover.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/m5burner-cover.png | Upload as the cover image, if the form has a cover field. 1600×900, 145 KB. |
+| Firmware package | `/O-NAV-merged.bin` | Upload in the **Firmware package** field. |
+| Cover image | `/m5burner-cover.png` | Upload in the **Cover** field, if one is shown. 1600×900, 145 KB. |
+| Four-screen collage | `/screen-collage.png` | Upload as a gallery image, or use in the description. 1600×900, 274 KB. |
+| Screen images | `/screen-map.png`, `/screen-direction.png`, `/screen-home.png`, `/screen-saved.png` | Extra gallery images if the form has room. |
 
-Cover preview: https://github.com/1Captain101/pocketpilot/blob/main/docs/m5burner-cover.png
+Download links:
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/O-NAV-merged.bin
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/m5burner-cover.png
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/screen-collage.png
 
 ## 2. Open the upload form
 
@@ -33,6 +40,8 @@ Pick **Cardputer-Adv** only. Do not pick the original Cardputer.
 ```markdown
 O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offline GPS navigator. No phone, no mobile data, no cloud.
 
+**New users:** O-NAV works best with [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html), the Cardputer app menu. Install M5Launcher first, then install O-NAV and O-NAV-Sync from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0). This WebBurner file is the main O-NAV app for direct USB flashing. It does not include O-NAV-Sync, `voice.pak`, or maps.
+
 - Offline street maps with zoom Z2–Z19 on the SD card
 - Offline place search, Near me, Home, Work, saved places, and recents
 - Walking, cycling, and driving modes
@@ -44,12 +53,15 @@ O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offl
 
 **Extra files:** This download is the main O-NAV app only. Download `O-NAV-Sync.bin` and `voice.pak` from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0).
 
-**First start:**
+**First start (with M5Launcher):**
 1. Copy `voice.pak` to `/map/voice.pak` on the SD card.
-2. Install and run O-NAV-Sync. Download map tiles, places, and roads for your area.
-3. Install and run O-NAV. Go outside, wait for a GPS fix, and pick a place.
+2. Put `O-NAV-Sync.bin` and `O-NAV.bin` on the SD card. Install both with M5Launcher.
+3. Run O-NAV-Sync. Download map tiles, places, and roads for your area.
+4. Run O-NAV. Go outside, wait for a GPS fix, and pick a place.
 
 Map data is not included. O-NAV-Sync downloads only the area you choose. O-NAV does not need WiFi after that. Open source under the MIT licence.
+
+![O-NAV screens](https://raw.githubusercontent.com/1Captain101/pocketpilot/main/docs/screen-collage.png)
 ```
 
 **Version**
@@ -68,10 +80,10 @@ First public release: offline street maps Z2–Z19, place search, routing, walk/
 ```
 
 **Firmware package**
-Click **Choose** and select `O-NAV-merged.bin`. If the form asks for a flash address or offset, use `0x0`.
+Click **Choose** and select `O-NAV-merged.bin`. Use `0x0` if the form asks for a flash address or offset.
 
 **Cover**
-If the form has a cover field, upload `m5burner-cover.png`. If it does not, skip it.
+If the form has a cover field, upload `m5burner-cover.png`. Use `screen-collage.png` for the gallery or description image.
 
 **Visibility**
 Pick **Public**. This needs review by M5Stack.

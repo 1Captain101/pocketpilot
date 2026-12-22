@@ -77,6 +77,19 @@ Without the Cap, the map, search, and saved places still work. You just get no l
 
 ---
 
+## Before you start: install M5Launcher
+
+**M5Launcher** is the app menu for the Cardputer. It lets you install O-NAV and O-NAV-Sync, and switch between them without a computer.
+
+1. If your Cardputer does not have M5Launcher yet, open the Launcher web flasher: https://bmorcelli.github.io/Launcher/webflasher.html
+2. Pick **Cardputer ADV** and install M5Launcher. You can also install it from WebBurner: https://burner.m5stack.com
+3. Download the O-NAV files from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0
+4. Continue with the quick start below.
+
+**WebBurner users:** the WebBurner download (`O-NAV-merged.bin`) is a full USB flash of the main O-NAV app only. It does not include O-NAV-Sync, `voice.pak`, or maps. For the easiest setup, install M5Launcher and use `O-NAV.bin` and `O-NAV-Sync.bin` instead.
+
+---
+
 ## Quick start for new users
 
 There are three files. You can download all of them from the **Releases** page, or take them from `firmware/`.
