@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Build map/places.geo from map/places.dat for the O-NAV Near me list.
 
-Format: "GEO1" + u32 count + count x 20 bytes:
+Format: "GEO2" + u32 count + count x 20 bytes + 1801 x u32 row starts:
   u32 cell (0.1 degree cell id), u32 dat offset, f32 lat, f32 lon, u8 db, 3 pad
-Records are sorted by cell, so the firmware can binary-search nearby cells.
+Records are sorted by cell. The row starts give the record range for each
+latitude degree row, so the firmware can jump straight to the nearby rows.
 """
 import math
 import os
@@ -32,9 +33,20 @@ def main():
         recs.append((cell_of(lat, lon), off, lat, lon))
         off += 15 + le + lz + ld + ls
     recs.sort(key=lambda r: r[0])
-    out = bytearray(b"GEO1" + struct.pack("<I", len(recs)))
+    # Row directory: row r holds all cells with ilat == r. Cell = ilat*3600+ilon.
+    counts = [0] * 1800
+    for cell, _, _, _ in recs:
+        counts[cell // 3600] += 1
+    rows = [0] * 1801
+    acc = 0
+    for i in range(1800):
+        rows[i] = acc
+        acc += counts[i]
+    rows[1800] = acc
+    out = bytearray(b"GEO2" + struct.pack("<I", len(recs)))
     for cell, roff, lat, lon in recs:
         out += struct.pack("<IIffB3x", cell, roff, lat, lon, 0)
+    out += struct.pack("<1801I", *rows)
     with open(OUT, "wb") as f:
         f.write(out)
     print(f"Wrote {OUT}: {len(recs)} places, {len(out) / 1e6:.2f} MB")

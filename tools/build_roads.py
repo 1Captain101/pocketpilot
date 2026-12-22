@@ -33,7 +33,8 @@ HIGHWAYS = {
 }
 
 # Edge flags stored in RoadEdge.pad:
-# bits 0..2 = class, bit 8 (0x100) = no entry in this direction (one-way)
+# bits 0..2 = class, bit 8 (0x100) = no entry in this direction (one-way),
+# bit 9 (0x200) = closed to cars (permanent closure, gate, bollard, private)
 CLS = {
     'motorway': 1,
     'trunk': 2, 'primary': 2, 'secondary': 2, 'tertiary': 2,
@@ -42,8 +43,44 @@ CLS = {
     'footway': 5, 'path': 5, 'steps': 5, 'cycleway': 5, 'bridleway': 5,
 }
 ONEWAY_BIT = 0x100
+NO_CAR_BIT = 0x200
 # Mode bits for RoadNode.pad: bit0 car, bit1 bike, bit2 walk
 MODE_CAR, MODE_BIKE, MODE_WALK = 1, 2, 4
+
+# Values that close an access tag to cars.
+CLOSED_VALUES = ('no', 'private')
+# Open values that override a barrier type.
+OPEN_VALUES = ('yes', 'permissive', 'designated', 'destination', 'customers', 'delivery')
+
+
+def car_access_value(tags):
+    for k in ('motorcar', 'motor_vehicle', 'vehicle', 'access'):
+        v = (tags.get(k) or '').strip().lower()
+        if v:
+            return v
+    return ''
+
+
+def way_blocks_car(tags):
+    hw = (tags.get('highway') or '').strip().lower()
+    if hw in ('construction', 'proposed', 'raceway', 'bus_guideway', 'busway'):
+        return True
+    return car_access_value(tags) in CLOSED_VALUES
+
+
+def barrier_blocks_car(tags):
+    b = (tags.get('barrier') or '').strip().lower()
+    if not b:
+        return False
+    v = car_access_value(tags)
+    if v in CLOSED_VALUES:
+        return True
+    if (tags.get('locked') or '').strip().lower() in ('yes', 'true', '1'):
+        return True
+    if v in OPEN_VALUES:
+        return False
+    return b in ('bollard', 'cycle_barrier', 'block', 'planter', 'chain',
+                 'kissing_gate', 'turnstile', 'wall')
 
 def class_access(cls):
     if cls == 0: return 7                 # old/unknown: all modes
@@ -80,17 +117,22 @@ def fetch_osm_roads(south, north, west, east, tier='hi'):
                 print(f"  Retry ({e})...")
     raise RuntimeError("Failed to download road data from Overpass API.")
 
-def build_graph(osm_data, step=35.0, bend_deg=6.0, min_step=4.0):
-    raw_nodes, ways = {}, []
+def build_graph(osm_data, step=35.0, bend_deg=6.0, min_step=4.0, tier="hi"):
+    allowed = set(HIGHWAYS[tier].split('|'))
+    raw_nodes, ways, node_car_block = {}, [], set()
     for el in osm_data.get("elements", []):
         if el["type"] == "node":
             raw_nodes[el["id"]] = (el["lat"], el["lon"])
+            if barrier_blocks_car(el.get("tags", {})):
+                node_car_block.add(el["id"])
         elif el["type"] == "way" and "nodes" in el:
             tags = el.get("tags", {})
-            ways.append((el["nodes"], road_class(tags.get("highway")), oneway_dir(tags)))
+            if (tags.get("highway") or '') not in allowed:
+                continue
+            ways.append((el["nodes"], road_class(tags.get("highway")), oneway_dir(tags), way_blocks_car(tags)))
 
     ref_count = {}
-    for w, _cls, _ow in ways:
+    for w, _cls, _ow, _cb in ways:
         for idx, nid in enumerate(w):
             if nid in raw_nodes:
                 ref_count[nid] = ref_count.get(nid, 0) + (2 if (idx == 0 or idx == len(w) - 1) else 1)
@@ -105,7 +147,7 @@ def build_graph(osm_data, step=35.0, bend_deg=6.0, min_step=4.0):
             node_mask.append(0)
         return kept_nodes[nid]
 
-    for w, cls, ow in ways:
+    for w, cls, ow, car_blocked in ways:
         pts = [nid for nid in w if nid in raw_nodes]
         if len(pts) < 2:
             continue
@@ -127,6 +169,7 @@ def build_graph(osm_data, step=35.0, bend_deg=6.0, min_step=4.0):
                 d = (b2 - b1 + 180.0) % 360.0 - 180.0
                 bend = abs(d)
             keep = (i == len(pts) - 1) or (ref_count.get(nid, 1) > 1) or (acc_dist >= step) \
+                or (nid in node_car_block) \
                 or (bend >= bend_deg and acc_dist >= min_step)
             if keep:
                 cur_idx = get_or_add(nid)
@@ -136,6 +179,11 @@ def build_graph(osm_data, step=35.0, bend_deg=6.0, min_step=4.0):
                     rev = cls & 7
                     if ow == 1: rev |= ONEWAY_BIT
                     elif ow == -1: fwd |= ONEWAY_BIT
+                    # A closed way or a barrier node (gate, bollard, ...) on the
+                    # way blocks cars on the edge. Walk and cycle still use it.
+                    if car_blocked or pts[i - 1] in node_car_block or nid in node_car_block:
+                        fwd |= NO_CAR_BIT
+                        rev |= NO_CAR_BIT
                     adj[prev_idx].append((cur_idx, w_m, fwd))
                     adj[cur_idx].append((prev_idx, w_m, rev))
                     # Access mask per node: union of modes that can use a road here
@@ -212,7 +260,7 @@ def main():
             data = json.load(f)
     else:
         data = fetch_osm_roads(*args.bbox, tier=args.tier)
-    nodes, adj, node_mask = build_graph(data, args.step, args.bend, args.min_step)
+    nodes, adj, node_mask = build_graph(data, args.step, args.bend, args.min_step, args.tier)
     write_roads_bin(args.out, nodes, adj, node_mask)
 
 if __name__ == "__main__":

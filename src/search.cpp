@@ -1,6 +1,7 @@
 #include "search.h"
 #include <math.h>
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include <stdio.h>
 
@@ -37,7 +38,12 @@ static const char *IDX_PATH = "/map/places.idx";
 static const char *DAT_PATH = "/map/places.dat";
 static const char *GEO_PATH = "/map/places.geo";
 static const char *EXTRA_DIR = "/map/places";
-static void yieldPoll() { gnss.poll(); delay(1); }
+// Check the GPS often, but sleep only once every 8 calls (fewer 1 ms gaps).
+static void yieldPoll() {
+  gnss.poll();
+  static uint8_t n = 0;
+  if ((++n & 7) == 0) delay(1);
+}
 #endif
 
 PlaceSearch placeSearch;
@@ -328,18 +334,36 @@ int PlaceSearch::nearby(double lat, double lon, PlaceRec *out, int maxOut) {
   FH geo;
   if (geo.open(GEO_PATH)) {
     uint8_t h[8];
-    if (geo.read(h, 8) == 8 && memcmp(h, "GEO1", 4) == 0) {
+    if (geo.read(h, 8) == 8 && (memcmp(h, "GEO1", 4) == 0 || memcmp(h, "GEO2", 4) == 0)) {
+      bool geo2 = memcmp(h, "GEO2", 4) == 0;
       uint32_t cnt;
       memcpy(&cnt, h + 4, 4);
       int clat = (int)floor((lat + 90.0) * 10.0);
       int clon = (int)floor((lon + 180.0) * 10.0);
       uint8_t blk[20 * 32];
-      for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-          int ilat = clat + dy, ilon = clon + dx;
-          if (ilat < 0 || ilat > 1799 || ilon < 0 || ilon > 3599) continue;
-          uint32_t want = (uint32_t)ilat * 3600u + (uint32_t)ilon;
-          uint32_t lo = 0, hi = cnt;
+      // One binary search per degree row instead of one per cell. The three
+      // wanted cells in a row sit next to each other in the file.
+      int r0 = clat - 1 < 0 ? 0 : clat - 1;
+      int r1 = clat + 1 > 1799 ? 1799 : clat + 1;
+      int cLo = clon - 1 < 0 ? 0 : clon - 1;
+      int cHi = clon + 1 > 3599 ? 3599 : clon + 1;
+      uint32_t rowLo = 0, rowHi = cnt;
+      for (int ilat = r0; ilat <= r1; ilat++) {
+        {
+          uint32_t want = (uint32_t)ilat * 3600u + (uint32_t)cLo;
+          uint32_t wantEnd = (uint32_t)ilat * 3600u + (uint32_t)cHi;
+          // GEO2 has a row directory after the records: 1801 u32 starts.
+          // One 8-byte read gives the whole degree row, so each row lookup
+          // is a short binary search inside that row only.
+          if (geo2) {
+            uint32_t rs[2];
+            if (geo.seek(8 + cnt * 20 + (uint32_t)ilat * 4) && geo.read(rs, 8) == 8) {
+              rowLo = rs[0] < cnt ? rs[0] : cnt;
+              rowHi = rs[1] < cnt ? rs[1] : cnt;
+              if (rowHi < rowLo) rowHi = rowLo;
+            } else { rowLo = 0; rowHi = cnt; }
+          }
+          uint32_t lo = rowLo, hi = rowHi;
           while (lo < hi) {
             uint32_t mid = (lo + hi) / 2;
             uint8_t b[20];
@@ -349,13 +373,13 @@ int PlaceSearch::nearby(double lat, double lon, PlaceRec *out, int maxOut) {
           }
           uint32_t i = lo;
           bool done = false;
-          while (i < cnt && !done) {
-            uint32_t n = (cnt - i) < 32 ? (cnt - i) : 32;
+          while (i < rowHi && !done) {
+            uint32_t n = (rowHi - i) < 32 ? (rowHi - i) : 32;
             if (!geo.seek(8 + i * 20) || geo.read(blk, (int)(n * 20)) != (int)(n * 20)) break;
             for (uint32_t e = 0; e < n; e++) {
               const uint8_t *p = blk + e * 20;
               uint32_t c; memcpy(&c, p, 4);
-              if (c != want) { done = true; break; }
+              if (c > wantEnd) { done = true; break; }
               uint32_t off; float pla, plo;
               memcpy(&off, p + 4, 4); memcpy(&pla, p + 8, 4); memcpy(&plo, p + 12, 4);
               if (pla < -90 || pla > 90 || plo < -180 || plo > 180) continue;
@@ -430,10 +454,29 @@ int PlaceSearch::nearby(double lat, double lon, PlaceRec *out, int maxOut) {
   for (int k = 0; k < nb && no < maxOut; k++) {
     PlaceRec r;
     if (!readRec(dbs[best[k].db], best[k].off, r, srch, sizeof(srch))) continue;
+    // The same place often has several records (shop, building, amenity) at
+    // the same spot. Keep one row per name and prefer the higher rank.
+    int dup = -1;
+    for (int o = 0; o < no; o++) {
+      if (out[o].en[0] && strcasecmp(out[o].en, r.en) == 0 &&
+          distKm(out[o].lat, out[o].lon, r.lat, r.lon) < 0.12) { dup = o; break; }
+    }
     r.distKm = best[k].dist;
     r.score = 0;
+    if (dup >= 0) {
+      if (r.rank > out[dup].rank) out[dup] = r;
+      continue;
+    }
     out[no++] = r;
     if ((k & 7) == 0) yieldPoll();
+  }
+  // A replaced duplicate can change the distance order slightly; keep the
+  // list sorted from nearest to farthest.
+  for (int a = 1; a < no; a++) {
+    PlaceRec t = out[a];
+    int b = a - 1;
+    while (b >= 0 && out[b].distKm > t.distKm) { out[b + 1] = out[b]; b--; }
+    out[b + 1] = t;
   }
   return no;
 }

@@ -27,16 +27,18 @@
 static const int SCR_W = 240, SCR_H = 135;
 static const int ZMIN = 9;
 
-// ---------- colours ----------
-static const uint16_t C_BG = 0x1082;
-static const uint16_t C_BAR = 0x10A2;
+// ---------- colours (same palette as O-NAV main firmware) ----------
+static const uint16_t C_BG = 0x0841;      // deep slate backdrop
+static const uint16_t C_BAR = 0x10A3;     // card fill
 static const uint16_t C_TEXT = 0xFFFF;
 static const uint16_t C_DIM = 0x8C71;
 static const uint16_t C_OK = 0x47E8;
 static const uint16_t C_WARN = 0xFE60;
 static const uint16_t C_BAD = 0xF8A3;
-static const uint16_t C_SEL = 0x1A5F;
-static const uint16_t C_MARK = 0x04A2;
+static const uint16_t C_SEL = 0x1A66;     // raised row
+static const uint16_t C_MARK = 0xFEA0;    // signal yellow accent
+static const uint16_t C_CYAN = 0x7DFF;
+static const uint16_t C_LINE = 0x2965;
 static const double PI_D = 3.14159265358979323846;
 static const char *UA = "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
 
@@ -112,9 +114,44 @@ static void T(int x, int y, uint16_t c, const char *s) {
 static void titleBar(const char *s) {
   auto &d = M5Cardputer.Display;
   d.fillScreen(C_BG);
+  d.fillSmoothRoundRect(4, 1, SCR_W - 8, 17, 8, C_BAR);
+  d.setFont(&fonts::FreeSansBold9pt7b);
+  d.setTextColor(C_MARK);
+  d.setCursor(10, 2);
+  d.print(s);
   d.setFont(&fonts::efontCN_12);
-  d.fillRect(0, 0, SCR_W, 15, C_BAR);
-  T(4, 1, C_TEXT, s);
+}
+
+// One rounded card row. Selected rows use yellow with dark text.
+static void cardRow(int y, int h, bool sel) {
+  auto &d = M5Cardputer.Display;
+  if (sel) {
+    d.fillSmoothRoundRect(5, y, SCR_W - 10, h, 8, C_MARK);
+    d.setTextColor(C_BG);
+  } else {
+    d.fillSmoothRoundRect(5, y, SCR_W - 10, h, 8, C_BAR);
+    d.drawRoundRect(5, y, SCR_W - 10, h, 8, C_LINE);
+    d.setTextColor(C_TEXT);
+  }
+}
+
+static void keyChip(int x, int y, const char *k, bool sel) {
+  auto &d = M5Cardputer.Display;
+  d.fillSmoothRoundRect(x, y, 20, 14, 6, sel ? C_BG : C_SEL);
+  d.setFont(&fonts::Font0);
+  d.setTextColor(sel ? C_MARK : C_CYAN);
+  d.setCursor(x + 6, y + 4);
+  d.print(k);
+  d.setFont(&fonts::efontCN_12);
+}
+
+static void hintLine(const char *s) {
+  auto &d = M5Cardputer.Display;
+  d.setFont(&fonts::Font0);
+  d.setTextColor(C_DIM);
+  d.setCursor(8, 125);
+  d.print(s);
+  d.setFont(&fonts::efontCN_12);
 }
 
 // ---------- data on SD ----------
@@ -232,6 +269,7 @@ static bool saveWifi(const char *ssid, const char *pass) {
 static int connectStatus = 0;
 static int scanCode = 0;
 static int lastHttpCode = 0;
+static volatile bool taskStop = false;
 
 static bool connectWifiCreds(const char *ssid, const char *pass, uint32_t timeoutMs) {
   WiFi.mode(WIFI_STA);
@@ -544,18 +582,19 @@ static void roadsTask(void *arg) {
   bool mainOnly = roadRad > 3000;  // large areas: main roads only
   bool got = false;
   // 1. detailed roads, 1 km around the point (only for 1-3 km areas)
-  if (!mainOnly) {
-    for (int attempt = 0; attempt < 3 && !got; attempt++) {
+  if (!mainOnly && !taskStop) {
+    for (int attempt = 0; attempt < 3 && !got && !taskStop; attempt++) {
       snprintf(prunMsg, sizeof(prunMsg), "Detailed roads... try %d/3", attempt + 1);
       drawPrun();
       got = fetchOverpassRoads(jobLat, jobLon, 1000, false, tmp, lastHttpCode);
-      if (!got) {
+      if (!got && !taskStop) {
         snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
         drawPrun();
         delay(3000);
       }
     }
-    if (got) {
+    if (got && taskStop) { okH = false; SD.remove(tmp); }
+    else if (got) {
       snprintf(prunMsg, sizeof(prunMsg), "Building detailed roads...");
       drawPrun();
       okH = buildRoadFileFromOverpass(tmp, false, hiPath, nH, eH, 35.0);
@@ -564,17 +603,18 @@ static void roadsTask(void *arg) {
   }
   // 2. major roads, larger radius
   got = false;
-  for (int attempt = 0; attempt < 3 && !got; attempt++) {
+  for (int attempt = 0; attempt < 3 && !got && !taskStop; attempt++) {
     snprintf(prunMsg, sizeof(prunMsg), "Main roads... try %d/3", attempt + 1);
     drawPrun();
     got = fetchOverpassRoads(jobLat, jobLon, roadRad, true, tmp, lastHttpCode);
-    if (!got) {
+    if (!got && !taskStop) {
       snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
       drawPrun();
       delay(3000);
     }
   }
-  if (got) {
+  if (got && taskStop) { okL = false; SD.remove(tmp); }
+  else if (got) {
     snprintf(prunMsg, sizeof(prunMsg), "Building main roads...");
     drawPrun();
     double stepM = roadRad >= 50000 ? 700.0 : (roadRad >= 25000 ? 350.0 : (roadRad >= 10000 ? 150.0 : 80.0));
@@ -586,7 +626,11 @@ static void roadsTask(void *arg) {
   doneMode = 2;
   donePlaces = nH + nL;
   doneKeys = (eH + eL) / 2;
-  if (okH || okL) {
+  if (taskStop) {
+    snprintf(doneTitle, sizeof(doneTitle), "Stopped");
+    snprintf(doneMsg, sizeof(doneMsg), "Stopped by user");
+    doneOk = false;
+  } else if (okH || okL) {
     snprintf(doneTitle, sizeof(doneTitle), "Roads saved");
     snprintf(doneMsg, sizeof(doneMsg), "%s%s", (okH && okL) ? "" : "Partial: ", (okH && okL) ? "Map: " : (okH ? "only detailed" : "only main"));
     if (okH && okL) snprintf(doneMsg, sizeof(doneMsg), "%.5f, %.5f", jobLat, jobLon);
@@ -605,6 +649,7 @@ static void roadsTask(void *arg) {
 
 static void startRoadsDownload() {
   lastHttpCode = 0;
+  taskStop = false;
   prunStartMs = millis();
   snprintf(prunMsg, sizeof(prunMsg), "Starting...");
   state = ST_RRUN;
@@ -637,15 +682,26 @@ static void prunTask(void *arg) {
   }
   const char *tmpJson = "/map/places_tmp.json";
   bool got = false;
-  for (int attempt = 0; attempt < 3 && !got; attempt++) {
+  for (int attempt = 0; attempt < 3 && !got && !taskStop; attempt++) {
     snprintf(prunMsg, sizeof(prunMsg), "Asking OpenStreetMap... try %d/3", attempt + 1);
     drawPrun();
     got = fetchOverpass(jobLat, jobLon, PRADII[pRadIdx], tmpJson, lastHttpCode);
-    if (!got) {
+    if (!got && !taskStop) {
       snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
       drawPrun();
       delay(3000);
     }
+  }
+  if (taskStop) {
+    SD.remove(tmpJson);
+    snprintf(doneTitle, sizeof(doneTitle), "Stopped");
+    snprintf(doneMsg, sizeof(doneMsg), "Stopped by user");
+    doneOk = false;
+    dirty = true;
+    state = ST_DONE;
+    resetHttp();
+    vTaskDelete(NULL);
+    return;
   }
   if (!got) {
     snprintf(doneTitle, sizeof(doneTitle), "Download failed");
@@ -687,6 +743,7 @@ static void prunTask(void *arg) {
 
 static void startPlacesDownload() {
   lastHttpCode = 0;
+  taskStop = false;
   prunStartMs = millis();
   snprintf(prunMsg, sizeof(prunMsg), "Starting...");
   state = ST_PRUN;
@@ -706,28 +763,29 @@ static uint32_t dlTotal = 0, dlDone = 0, dlNew = 0, dlSkip = 0, dlFail = 0, dlBy
 static int curZ = 0;
 
 static void drawRun(bool connecting) {
-  titleBar("O-NAVIGATION Sync - Tiles");
+  titleBar("Downloading tiles");
   auto &d = M5Cardputer.Display;
   if (connecting) {
-    T(10, 40, C_WARN, "Connecting WiFi...");
-    T(10, 58, C_DIM, "(up to 25 seconds)");
+    d.fillSmoothRoundRect(18, 48, SCR_W - 36, 34, 10, C_BAR);
+    T(38, 52, C_WARN, "Connecting WiFi...");
+    T(38, 68, C_DIM, "up to 25 seconds");
     return;
   }
   char s[64];
-  snprintf(s, sizeof(s), "%.34s", jobName);
-  T(6, 20, C_TEXT, s);
+  snprintf(s, sizeof(s), "%.32s", jobName);
+  T(8, 23, C_TEXT, s);
   uint32_t pct = dlTotal ? (uint32_t)((uint64_t)dlDone * 100 / dlTotal) : 0;
   snprintf(s, sizeof(s), "Z%d   %lu / %lu  (%lu%%)", curZ, (unsigned long)dlDone, (unsigned long)dlTotal, (unsigned long)pct);
-  T(6, 38, C_TEXT, s);
-  int bx = 6, by = 56, bw = SCR_W - 12, bh = 10;
-  d.drawRect(bx, by, bw, bh, C_DIM);
-  int fill = (int)((bw - 4) * pct / 100);
-  if (fill > 0) d.fillRect(bx + 2, by + 2, fill, bh - 4, C_OK);
-  snprintf(s, sizeof(s), "new %lu  skip %lu  fail %lu", (unsigned long)dlNew, (unsigned long)dlSkip, (unsigned long)dlFail);
-  T(6, 74, C_OK, s);
-  snprintf(s, sizeof(s), "%.1f MB  HTTP %d", dlBytes / 1048576.0, lastHttpCode);
-  T(6, 92, C_DIM, s);
-  T(6, 116, C_WARN, "Tab: stop");
+  T(8, 42, C_CYAN, s);
+  int bx = 8, by = 62, bw = SCR_W - 16, bh = 8;
+  d.fillSmoothRoundRect(bx, by, bw, bh, 4, C_SEL);
+  int fill = (int)(bw * pct / 100);
+  if (fill > 0) d.fillSmoothRoundRect(bx, by, fill < bh ? bh : fill, bh, 4, C_MARK);
+  snprintf(s, sizeof(s), "new %lu   skip %lu   fail %lu", (unsigned long)dlNew, (unsigned long)dlSkip, (unsigned long)dlFail);
+  T(8, 80, C_OK, s);
+  snprintf(s, sizeof(s), "%.1f MB   HTTP %d", dlBytes / 1048576.0, lastHttpCode);
+  T(8, 96, C_DIM, s);
+  hintLine("Tab: stop");
 }
 
 static bool tabPressed() {
@@ -827,25 +885,34 @@ static void startDownload() {
 
 // ---------- screens ----------
 static void drawHome() {
-  titleBar("O-NAVIGATION Sync");
+  titleBar("O-NAV Sync");
   auto &d = M5Cardputer.Display;
-  d.setTextColor(C_DIM);
-  d.setCursor(132, 1);
-  d.print("tiles by WiFi");
-  const char *items[4] = {"1  Map tiles (Z9..Z19)", "2  Places for an area", "3  Roads for an area", "4  WiFi setup (password)"};
+  d.setFont(&fonts::Font0);
+  d.setTextColor(C_CYAN);
+  d.setCursor(SCR_W - 88, 6);
+  d.print("tiles + places");
+  d.setFont(&fonts::efontCN_12);
+  const char *items[4] = {"Map tiles", "Places for an area", "Roads for an area", "WiFi setup"};
+  const char *keys[4] = {"1", "2", "3", "4"};
   for (int i = 0; i < 4; i++) {
-    int y = 24 + i * 17;
-    if (i == homeSel) d.fillRect(4, y - 2, SCR_W - 8, 16, C_SEL);
-    T(10, y, C_TEXT, items[i]);
+    int y = 23 + i * 21;
+    bool sel = i == homeSel;
+    cardRow(y, 19, sel);
+    T(15, y + 3, C_TEXT, items[i]);
+    keyChip(SCR_W - 30, y + 2, keys[i], sel);
+    if (sel) {
+      int cx = 15 + d.textWidth(items[i]) + 7;
+      d.fillTriangle(cx, y + 6, cx, y + 13, cx + 5, y + 9, C_BG);
+    }
   }
-  if (!SD.exists("/map/wifi.txt")) T(8, 98, C_WARN, "No WiFi saved (press 4 to set up)");
+  if (!SD.exists("/map/wifi.txt")) T(8, 108, C_WARN, "No WiFi saved (press 4)");
   else {
     char ssid[64], pass[64], s[48];
     loadWifi(ssid, pass, sizeof(ssid));
-    snprintf(s, sizeof(s), "WiFi: %.28s", ssid);
-    T(8, 98, C_DIM, s);
+    snprintf(s, sizeof(s), "WiFi: %.26s", ssid);
+    T(8, 108, C_CYAN, s);
   }
-  T(8, 116, C_DIM, "; . select    Enter open");
+  hintLine("; . select    Enter open");
 }
 
 static int placeTotal() { return (syncPtOk ? 1 : 0) + presetCount + 3; }
@@ -853,13 +920,19 @@ static int placeGpsIdx() { return syncPtOk ? 1 : 0; }
 static int placeTypeIdx() { return placeGpsIdx() + presetCount + 1; }
 
 static void drawPlace() {
-  titleBar(jobMode == 2 ? "O-NAVIGATION Sync - Roads area" : (jobMode == 1 ? "O-NAVIGATION Sync - Places area" : "O-NAVIGATION Sync - Choose area"));
+  titleBar(jobMode == 2 ? "Roads area" : (jobMode == 1 ? "Places area" : "Choose area"));
   auto &d = M5Cardputer.Display;
   int total = placeTotal();
   int top = placeSel >= 5 ? placeSel - 4 : 0;
+  d.fillSmoothRoundRect(5, 21, SCR_W - 10, 87, 9, C_BAR);
+  d.drawRoundRect(5, 21, SCR_W - 10, 87, 9, C_LINE);
   for (int r = 0; r < 5 && top + r < total; r++) {
-    int idx = top + r, y = 20 + r * 16;
-    if (idx == placeSel) d.fillRect(4, y - 1, SCR_W - 8, 15, C_SEL);
+    int idx = top + r, y = 24 + r * 17;
+    bool sel = idx == placeSel;
+    if (sel) {
+      d.fillSmoothRoundRect(8, y - 1, SCR_W - 16, 16, 6, C_MARK);
+      d.setTextColor(C_BG);
+    } else d.setTextColor(C_TEXT);
     char line[64];
     if (syncPtOk && idx == 0) snprintf(line, sizeof(line), "Map app point (%.4f,%.4f)", syncPtLat, syncPtLon);
     else if (idx == placeGpsIdx()) snprintf(line, sizeof(line), "Use my location (GPS)");
@@ -869,33 +942,38 @@ static void drawPlace() {
     }
     else if (idx == placeTypeIdx()) snprintf(line, sizeof(line), "Type lat, lon");
     else snprintf(line, sizeof(line), "Back");
-    T(8, y, C_TEXT, line);
+    T(14, y + 1, sel ? C_BG : C_TEXT, line);
   }
   char pg[24];
   snprintf(pg, sizeof(pg), "%d/%d", placeSel + 1, total);
-  T(SCR_W - d.textWidth(pg) - 6, 2, C_DIM, pg);
-  T(6, 112, C_DIM, "; . select  Enter ok  Tab back");
+  d.setFont(&fonts::Font0);
+  d.setTextColor(C_CYAN);
+  d.setCursor(SCR_W - d.textWidth(pg) - 10, 6);
+  d.print(pg);
+  d.setFont(&fonts::efontCN_12);
+  hintLine("; . select   Enter ok   Tab back");
 }
 
 static void drawGps() {
-  titleBar("O-NAVIGATION Sync - My location");
+  titleBar("My location");
   auto &d = M5Cardputer.Display;
   char s[64];
   bool alive = gnss.lastByteMs && millis() - gnss.lastByteMs < 3000;
+  d.fillSmoothRoundRect(6, 24, SCR_W - 12, 46, 9, C_BAR);
+  d.drawRoundRect(6, 24, SCR_W - 12, 46, 9, C_LINE);
   if (gnss.fix.valid) {
-    T(8, 22, C_OK, "GPS fix found");
+    T(14, 29, C_OK, "GPS fix found");
     snprintf(s, sizeof(s), "%.5f, %.5f", gnss.fix.lat, gnss.fix.lon);
-    T(8, 40, C_TEXT, s);
+    T(14, 47, C_TEXT, s);
   } else {
-    T(8, 22, C_WARN, alive ? "Getting GPS fix..." : "Waiting for GPS...");
-    if (!alive) T(8, 38, C_DIM, "Put device near a window.");
-    T(8, 54, C_DIM, "First fix can take 1-3 min.");
+    T(14, 29, C_WARN, alive ? "Getting GPS fix..." : "Waiting for GPS...");
+    T(14, 47, C_DIM, alive ? "Please wait." : "Put device near a window.");
   }
-  snprintf(s, sizeof(s), "sats %d  msgs %lu", gnss.visibleCount(), (unsigned long)gnss.sentences);
-  T(8, 76, alive ? C_OK : C_DIM, s);
-  snprintf(s, sizeof(s), "%lu baud  RX%d TX%d", (unsigned long)gnss.baud, gnss.rxPin, gnss.txPin);
-  T(8, 92, C_DIM, s);
-  T(8, 116, C_DIM, gnss.fix.valid ? "Enter: use  Tab: back" : "Tab: back");
+  snprintf(s, sizeof(s), "sats %d   msgs %lu", gnss.visibleCount(), (unsigned long)gnss.sentences);
+  T(8, 80, alive ? C_OK : C_DIM, s);
+  snprintf(s, sizeof(s), "%lu baud   RX%d TX%d", (unsigned long)gnss.baud, gnss.rxPin, gnss.txPin);
+  T(8, 96, C_DIM, s);
+  hintLine(gnss.fix.valid ? "Enter: use   Tab: back" : "Tab: back");
 }
 
 static void gpsStart() {
@@ -927,53 +1005,59 @@ static void gpsTakeFix() {
 static int drawOpts(int x, int y, const char **opts, int n, int sel, bool active);
 
 static void drawPrad() {
-  titleBar(jobMode == 2 ? "O-NAVIGATION Sync - Roads area" : "O-NAVIGATION Sync - Places area");
+  titleBar(jobMode == 2 ? "Roads area" : "Places area");
   auto &d = M5Cardputer.Display;
   char s[64];
-  snprintf(s, sizeof(s), "%.34s", jobName);
-  T(6, 18, C_TEXT, s);
+  d.fillSmoothRoundRect(6, 22, SCR_W - 12, 38, 9, C_BAR);
+  d.drawRoundRect(6, 22, SCR_W - 12, 38, 9, C_LINE);
+  snprintf(s, sizeof(s), "%.32s", jobName);
+  T(14, 25, C_TEXT, s);
   snprintf(s, sizeof(s), "%.5f, %.5f", jobLat, jobLon);
-  T(6, 34, 0x9CF3, s);
-  T(8, 56, C_DIM, jobMode == 2 ? "Roads area:" : "Radius:");
-  if (jobMode == 2) drawOpts(64, 56, RRAD_OPTS, NRRAD, pRadIdx, true);
-  else drawOpts(64, 56, PRAD_OPTS, NPRAD, pRadIdx, true);
+  T(14, 42, C_CYAN, s);
+  T(10, 70, C_DIM, jobMode == 2 ? "Radius:" : "Radius:");
+  if (jobMode == 2) drawOpts(66, 70, RRAD_OPTS, NRRAD, pRadIdx, true);
+  else drawOpts(66, 70, PRAD_OPTS, NPRAD, pRadIdx, true);
   if (jobMode == 2) {
-    T(6, 80, C_DIM, RRADII[pRadIdx] > 3000 ? "Main roads only (motorways/A roads)" : "Detailed roads 1 km + main roads");
-    T(6, 94, C_DIM, "from OpenStreetMap. Needs WiFi.");
-    T(6, 110, C_DIM, ", / change   Enter: download   Tab: back");
+    T(8, 90, C_DIM, RRADII[pRadIdx] > 3000 ? "Main roads only (motorways/A roads)" : "Detailed roads 1 km + main roads");
+    T(8, 104, C_DIM, "OpenStreetMap data. Needs WiFi.");
   } else {
-    T(6, 80, C_DIM, "Named shops, cafes, stations and roads");
-    T(6, 94, C_DIM, "from OpenStreetMap. Needs WiFi.");
-    T(6, 110, C_DIM, ", / change   Enter: download   Tab: back");
+    T(8, 90, C_DIM, "Named shops, cafes, stations and roads");
+    T(8, 104, C_DIM, "OpenStreetMap data. Needs WiFi.");
   }
-  (void)d;
+  hintLine(", / change   Enter: download   Tab: back");
 }
 
 static void drawPrun() {
-  titleBar(jobMode == 2 ? "O-NAVIGATION Sync - Roads" : "O-NAVIGATION Sync - Places");
+  titleBar(jobMode == 2 ? "Downloading roads" : "Downloading places");
+  auto &d = M5Cardputer.Display;
   char s[64];
-  snprintf(s, sizeof(s), "%.34s", jobName);
-  T(6, 20, C_TEXT, s);
+  snprintf(s, sizeof(s), "%.32s", jobName);
+  T(8, 23, C_TEXT, s);
   snprintf(s, sizeof(s), "%.5f, %.5f", jobLat, jobLon);
-  T(6, 36, 0x9CF3, s);
-  T(6, 56, C_WARN, prunMsg);
+  T(8, 39, C_CYAN, s);
+  d.fillSmoothRoundRect(6, 60, SCR_W - 12, 26, 8, C_BAR);
+  d.drawRoundRect(6, 60, SCR_W - 12, 26, 8, C_LINE);
+  T(14, 66, C_WARN, prunMsg);
   snprintf(s, sizeof(s), "%lu s elapsed", (unsigned long)((millis() - prunStartMs) / 1000));
-  T(6, 78, C_DIM, s);
-  T(6, 98, C_DIM, "Please wait. Do not turn off.");
-  T(6, 116, C_DIM, jobMode == 2 ? "Saves to /map/roads/" : "Saves to /map/places/");
+  T(8, 94, C_DIM, s);
+  T(8, 108, C_DIM, "Please wait. Do not turn off.");
+  hintLine(jobMode == 2 ? "Tab: stop   Saves to /map/roads/" : "Tab: stop   Saves to /map/places/");
 }
 
 static void drawCoord() {
-  titleBar("O-NAVIGATION Sync - Coordinates");
+  titleBar("Coordinates");
   auto &d = M5Cardputer.Display;
-  d.fillRect(4, 22, SCR_W - 8, 18, coordField == 0 ? C_MARK : C_SEL);
-  T(8, 25, C_DIM, "Lat:");
-  T(44, 25, C_TEXT, latStr);
-  d.fillRect(4, 46, SCR_W - 8, 18, coordField == 1 ? C_MARK : C_SEL);
-  T(8, 49, C_DIM, "Lon:");
-  T(44, 49, C_TEXT, lonStr);
-  T(8, 76, C_DIM, "Digits, - and . only");
-  T(8, 92, C_DIM, coordField == 0 ? "Enter: next (Lon)   Tab: back" : "Enter: done   Tab: back");
+  bool a = coordField == 0, b = coordField == 1;
+  d.fillSmoothRoundRect(6, 26, SCR_W - 12, 22, 8, a ? C_MARK : C_BAR);
+  if (!a) d.drawRoundRect(6, 26, SCR_W - 12, 22, 8, C_LINE);
+  T(12, 31, a ? C_BG : C_DIM, "Lat:");
+  T(46, 31, a ? C_BG : C_TEXT, latStr);
+  d.fillSmoothRoundRect(6, 52, SCR_W - 12, 22, 8, b ? C_MARK : C_BAR);
+  if (!b) d.drawRoundRect(6, 52, SCR_W - 12, 22, 8, C_LINE);
+  T(12, 57, b ? C_BG : C_DIM, "Lon:");
+  T(46, 57, b ? C_BG : C_TEXT, lonStr);
+  T(10, 86, C_DIM, "Digits, - and . only");
+  hintLine(coordField == 0 ? "Enter: next (Lon)   Tab: back" : "Enter: done   Tab: back");
 }
 
 static int drawOpts(int x, int y, const char **opts, int n, int sel, bool active) {
@@ -981,10 +1065,10 @@ static int drawOpts(int x, int y, const char **opts, int n, int sel, bool active
   for (int i = 0; i < n; i++) {
     int w = d.textWidth(opts[i]);
     if (i == sel) {
-      d.fillRect(x - 2, y - 1, w + 4, 15, active ? C_MARK : C_SEL);
-      T(x, y, C_TEXT, opts[i]);
+      d.fillSmoothRoundRect(x - 3, y - 1, w + 6, 15, 6, active ? C_MARK : C_SEL);
+      T(x, y, active ? C_BG : C_TEXT, opts[i]);
     } else {
-      T(x, y, 0x9CF3, opts[i]);
+      T(x, y, C_CYAN, opts[i]);
     }
     x += w + 7;
   }
@@ -992,90 +1076,103 @@ static int drawOpts(int x, int y, const char **opts, int n, int sel, bool active
 }
 
 static void drawArea() {
-  titleBar("O-NAVIGATION Sync - Area & zoom");
+  titleBar("Area & zoom");
   auto &d = M5Cardputer.Display;
   char s[64];
-  snprintf(s, sizeof(s), "%.34s", jobName);
-  T(6, 18, C_TEXT, s);
+  snprintf(s, sizeof(s), "%.32s", jobName);
+  T(8, 23, C_TEXT, s);
   snprintf(s, sizeof(s), "%.5f, %.5f", jobLat, jobLon);
-  T(6, 34, 0x9CF3, s);
-  d.fillRect(4, 54, SCR_W - 8, 18, areaRow == 0 ? C_SEL : C_BG);
-  T(8, 57, C_DIM, "Radius:");
-  drawOpts(64, 57, RAD_OPTS, NRAD, radiusIdx, areaRow == 0);
-  d.fillRect(4, 78, SCR_W - 8, 18, areaRow == 1 ? C_SEL : C_BG);
-  T(8, 81, C_DIM, "Max Z:");
-  drawOpts(64, 81, ZM_OPTS, NZMAX, zIdx, areaRow == 1);
+  T(8, 39, C_CYAN, s);
+  d.fillSmoothRoundRect(5, 55, SCR_W - 10, 20, 8, C_BAR);
+  d.drawRoundRect(5, 55, SCR_W - 10, 20, 8, areaRow == 0 ? C_MARK : C_LINE);
+  T(12, 59, C_DIM, "Radius:");
+  drawOpts(66, 59, RAD_OPTS, NRAD, radiusIdx, areaRow == 0);
+  d.fillSmoothRoundRect(5, 79, SCR_W - 10, 20, 8, C_BAR);
+  d.drawRoundRect(5, 79, SCR_W - 10, 20, 8, areaRow == 1 ? C_MARK : C_LINE);
+  T(12, 83, C_DIM, "Max Z:");
+  drawOpts(66, 83, ZM_OPTS, NZMAX, zIdx, areaRow == 1);
   uint32_t cnt = countTiles(jobLat, jobLon, RADII[radiusIdx], ZMIN, ZMAXS[zIdx]);
   double mb = cnt * 18.0 / 1024.0;
   snprintf(s, sizeof(s), "%lu tiles, ~%.0f MB", (unsigned long)cnt, mb);
-  T(6, 100, cnt > 8000 ? C_BAD : C_OK, s);
-  if (cnt > 8000 && !confirmArm) T(6, 116, C_BAD, "Large! Enter again to start   Tab: back");
-  else T(6, 116, C_DIM, "Enter: download    Tab: back");
+  T(8, 104, cnt > 8000 ? C_BAD : C_OK, s);
+  hintLine((cnt > 8000 && !confirmArm) ? "Large! Enter again to start   Tab: back" : "Enter: download   Tab: back");
 }
 
 static void drawDone() {
-  titleBar("O-NAVIGATION Sync - Result");
+  titleBar("Result");
+  auto &d = M5Cardputer.Display;
   char s[64];
   if (doneMode == 1 || doneMode == 2) {
     bool roads = doneMode == 2;
-    T(10, 20, doneOk ? C_OK : C_WARN, doneTitle);
-    snprintf(s, sizeof(s), "%.32s", jobName);
-    T(10, 38, C_TEXT, s);
+    d.fillSmoothRoundRect(6, 22, SCR_W - 12, 84, 10, C_BAR);
+    d.drawRoundRect(6, 22, SCR_W - 12, 84, 10, C_LINE);
+    T(14, 27, doneOk ? C_OK : C_WARN, doneTitle);
+    snprintf(s, sizeof(s), "%.30s", jobName);
+    T(14, 44, C_TEXT, s);
     if (roads)
       snprintf(s, sizeof(s), "Nodes: %lu   Roads: %lu", (unsigned long)donePlaces, (unsigned long)doneKeys);
     else
       snprintf(s, sizeof(s), "Places: %lu   Keys: %lu", (unsigned long)donePlaces, (unsigned long)doneKeys);
-    T(10, 54, C_TEXT, s);
-    if (doneMsg[0]) T(10, 72, doneOk ? C_DIM : C_WARN, doneMsg);
-    T(10, 92, C_DIM, roads ? "Saved in /map/roads/" : "Saved in /map/places/");
-    T(10, 108, C_OK, roads ? "Restart O-NAV to route." : "Restart O-NAV: Find + Near me.");
-    T(10, 122, C_DIM, "Enter / Tab: menu");
+    T(14, 60, C_CYAN, s);
+    if (doneMsg[0]) T(14, 76, doneOk ? C_DIM : C_WARN, doneMsg);
+    T(14, 92, C_DIM, roads ? "Saved in /map/roads/" : "Saved in /map/places/");
+    T(8, 110, C_OK, roads ? "Restart O-NAV to route." : "Restart O-NAV: Find + Near me.");
+    hintLine("Enter / Tab: menu");
     return;
   }
-  T(10, 22, doneOk ? C_OK : C_WARN, doneTitle);
+  d.fillSmoothRoundRect(6, 22, SCR_W - 12, 76, 10, C_BAR);
+  d.drawRoundRect(6, 22, SCR_W - 12, 76, 10, C_LINE);
+  T(14, 27, doneOk ? C_OK : C_WARN, doneTitle);
   snprintf(s, sizeof(s), "New tiles: %lu  (%.1f MB)", (unsigned long)dlNew, dlBytes / 1048576.0);
-  T(10, 42, C_TEXT, s);
+  T(14, 45, C_TEXT, s);
   snprintf(s, sizeof(s), "Already had: %lu", (unsigned long)dlSkip);
-  T(10, 58, C_TEXT, s);
+  T(14, 61, C_TEXT, s);
   snprintf(s, sizeof(s), "Failed: %lu  (last code %d)", (unsigned long)dlFail, lastHttpCode);
-  T(10, 74, dlFail ? C_WARN : C_TEXT, s);
-  if (doneMsg[0]) T(10, 94, C_WARN, doneMsg);
-  T(10, 116, C_DIM, "Enter / Tab: menu");
+  T(14, 77, dlFail ? C_WARN : C_TEXT, s);
+  if (doneMsg[0]) T(8, 104, C_WARN, doneMsg);
+  hintLine("Enter / Tab: menu");
 }
 
 static void drawPack() {
   titleBar("Roads & places");
-  T(10, 24, C_TEXT, "Pack downloads are coming next.");
-  T(10, 44, C_DIM, "For now build the data on a PC:");
-  T(10, 60, C_DIM, "tools/build_places.py, build_roads.py");
-  T(10, 76, C_DIM, "then copy to the SD card.");
-  T(10, 96, C_DIM, "See ONAV_GUIDE.md for steps.");
-  T(10, 116, C_WARN, "Enter / Tab: menu");
+  auto &d = M5Cardputer.Display;
+  d.fillSmoothRoundRect(6, 22, SCR_W - 12, 88, 10, C_BAR);
+  d.drawRoundRect(6, 22, SCR_W - 12, 88, 10, C_LINE);
+  T(14, 28, C_TEXT, "Pack downloads are coming next.");
+  T(14, 46, C_DIM, "For now build the data on a PC:");
+  T(14, 62, C_DIM, "tools/build_places.py, build_roads.py");
+  T(14, 78, C_DIM, "then copy to the SD card.");
+  T(14, 94, C_CYAN, "See ONAV_GUIDE.md for steps.");
+  hintLine("Enter / Tab: menu");
 }
 
 static void drawWifi() {
-  titleBar("WiFi");
+  titleBar("WiFi setup");
+  auto &d = M5Cardputer.Display;
   char ssid[64], pass[64];
   bool have = loadWifi(ssid, pass, sizeof(ssid));
   char s[80];
+  d.fillSmoothRoundRect(6, 22, SCR_W - 12, 32, 9, C_BAR);
+  d.drawRoundRect(6, 22, SCR_W - 12, 32, 9, C_LINE);
   if (!have) {
-    T(8, 22, C_BAD, "No WiFi saved.");
+    T(14, 31, C_BAD, "No WiFi saved.");
   } else {
-    snprintf(s, sizeof(s), "Saved: %.30s", ssid);
-    T(8, 22, C_TEXT, s);
+    snprintf(s, sizeof(s), "Saved: %.28s", ssid);
+    T(14, 31, C_TEXT, s);
   }
   if (wifiTested) {
-    if (wifiOk) T(8, 42, C_OK, wifiInfo);
+    if (wifiOk) T(8, 60, C_OK, wifiInfo);
     else {
       snprintf(s, sizeof(s), "Connection failed (status %d)", connectStatus);
-      T(8, 42, C_BAD, s);
+      T(8, 60, C_BAD, s);
     }
   }
-  T(8, 60, C_SEL, "Press S or Enter: scan and pick");
-  T(8, 76, C_DIM, "Then pick a network, type the");
-  T(8, 90, C_DIM, "password and press Enter.");
-  T(8, 104, C_DIM, "2.4 GHz networks only.  T: test saved");
-  T(8, 118, C_DIM, "Tab: menu");
+  d.fillSmoothRoundRect(6, 74, SCR_W - 12, 20, 8, C_SEL);
+  d.drawRoundRect(6, 74, SCR_W - 12, 20, 8, C_LINE);
+  T(14, 78, C_CYAN, "Press S or Enter: scan and pick");
+  T(8, 98, C_DIM, "Pick a network, type the password,");
+  T(8, 112, C_DIM, "press Enter. 2.4 GHz only.  T: test");
+  hintLine("Tab: menu");
 }
 
 static void drawWlist() {
@@ -1089,18 +1186,25 @@ static void drawWlist() {
     T(8, 30, C_BAD, e);
     T(8, 66, C_DIM, "Press S to scan again.");
     T(8, 82, C_DIM, "Check 2.4 GHz WiFi is on.");
+  } else {
+    d.fillSmoothRoundRect(5, 21, SCR_W - 10, 87, 9, C_BAR);
+    d.drawRoundRect(5, 21, SCR_W - 10, 87, 9, C_LINE);
   }
   for (int r = 0; r < 5 && apTop + r < apCount; r++) {
-    int idx = apTop + r, y = 18 + r * 16;
-    if (idx == apSel) d.fillRect(4, y - 1, SCR_W - 8, 15, C_SEL);
+    int idx = apTop + r, y = 24 + r * 17;
+    bool sel = idx == apSel;
+    if (sel) {
+      d.fillSmoothRoundRect(8, y - 1, SCR_W - 16, 16, 6, C_MARK);
+      d.setTextColor(C_BG);
+    } else d.setTextColor(C_TEXT);
     char line[48];
-    snprintf(line, sizeof(line), "%.24s", aps[idx].ssid);
-    T(6, y, C_TEXT, line);
+    snprintf(line, sizeof(line), "%.22s", aps[idx].ssid);
+    T(14, y + 1, sel ? C_BG : C_TEXT, line);
     char sig[16];
     snprintf(sig, sizeof(sig), "%s%d", aps[idx].enc ? "*" : "", (int)aps[idx].rssi);
-    T(SCR_W - d.textWidth(sig) - 6, y, C_DIM, sig);
+    T(SCR_W - d.textWidth(sig) - 12, y + 1, sel ? C_BG : C_CYAN, sig);
   }
-  T(6, 116, C_DIM, "Enter: pick  S: scan  Tab: back");
+  hintLine("Enter: pick   S: scan   Tab: back");
 }
 
 static void drawWpass() {
@@ -1108,18 +1212,19 @@ static void drawWpass() {
   auto &d = M5Cardputer.Display;
   char s[80];
   snprintf(s, sizeof(s), "%.26s", pendSsid);
-  T(6, 20, C_TEXT, s);
+  T(8, 23, C_CYAN, s);
   snprintf(s, sizeof(s), "%d/63", passLen);
-  T(SCR_W - d.textWidth(s) - 6, 20, C_DIM, s);
-  d.fillRect(4, 40, SCR_W - 8, 18, C_SEL);
+  T(SCR_W - d.textWidth(s) - 10, 23, C_DIM, s);
+  d.fillSmoothRoundRect(5, 42, SCR_W - 10, 22, 8, C_SEL);
+  d.drawRoundRect(5, 42, SCR_W - 10, 22, 8, C_MARK);
   const int MAXV = 32;
   const char *vis = passLen > MAXV ? passStr + (passLen - MAXV) : passStr;
-  T(8, 43, C_TEXT, vis);
-  if (passMsg[0]) T(6, 64, C_BAD, passMsg);
-  else T(6, 64, C_DIM, "Type password (shown as text).");
-  T(6, 80, C_DIM, "Hold Del to erase. Empty = open net.");
-  T(6, 98, C_DIM, "Enter: connect   Tab: back");
-  T(6, 114, C_DIM, "Shift gives CAPITALS and symbols");
+  T(12, 47, C_TEXT, vis);
+  if (passMsg[0]) T(8, 71, C_BAD, passMsg);
+  else T(8, 71, C_DIM, "Type password (shown as text).");
+  T(8, 87, C_DIM, "Hold Del to erase. Empty = open net.");
+  T(8, 103, C_DIM, "Shift gives CAPITALS and symbols");
+  hintLine("Enter: connect   Tab: back");
 }
 
 static void render() {
@@ -1484,6 +1589,7 @@ void setup() {
 
 void loop() {
   if (state == ST_RUN || state == ST_PRUN || state == ST_RRUN) {
+    if (state != ST_RUN && tabPressed()) taskStop = true;
     delay(20);
     return;
   }

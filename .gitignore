@@ -11,3 +11,6 @@ cache/
 !firmware/*.bin
 tools/venv/
 .freebuff/
+
+# local build helper binary
+tools/refine_grid

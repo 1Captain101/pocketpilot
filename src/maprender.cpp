@@ -13,7 +13,9 @@ static uint16_t COL_NODATA2 = 0xCE79;
 static const uint16_t COL_OUTSIDE = 0x18E7;
 
 
-struct CacheEnt { uint64_t key; int8_t st; };
+// Tile cache: state plus the tile's place in the pack file, so a tile that
+// is found once does not get a second binary search when it is drawn.
+struct CacheEnt { uint64_t key; uint32_t off, len; int8_t st; int8_t pi; };
 static const int CACHE_N = 1024;
 static CacheEnt g_cache[CACHE_N];
 
@@ -37,6 +39,11 @@ static File g_packFile;
 static int g_packOpen = -1;
 static int g_hitPack = -1;
 static uint32_t g_hitOff = 0, g_hitLen = 0;
+// Last 16 index entries read from a pack. Binary search hits this block many
+// times, so one SD read serves several steps.
+static uint8_t g_blk[16 * 16];
+static uint32_t g_blkBase = 0, g_blkCount = 0;
+static int g_blkPack = -1;
 
 static inline uint64_t pkey(int z, int32_t x, int32_t y) {
   return ((uint64_t)z << 48) | ((uint64_t)(uint32_t)x << 24) | (uint64_t)(uint32_t)y;
@@ -47,6 +54,7 @@ static File &packFile(int i) {
     if (g_packFile) g_packFile.close();
     g_packFile = SD.open(g_packs[i].path, FILE_READ);
     g_packOpen = i;
+    g_blkPack = -1;
   }
   return g_packFile;
 }
@@ -87,21 +95,32 @@ static bool packFind(int z, int32_t x, int32_t y, int &pi, uint32_t &off, uint32
     const Pack &p = g_packs[i];
     if (k < p.kmin || k > p.kmax) continue;
     File &f = packFile(i);
-    if (!f) { g_readErr = true; g_packOpen = -1; continue; }
+    if (!f) { g_readErr = true; g_packOpen = -1; g_blkPack = -1; continue; }
     uint32_t lo = 0, hi = p.count;
     uint8_t e[16];
+    bool bad = false;
     while (lo < hi) {
       uint32_t mid = (lo + hi) / 2;
-      if (!f.seek(8 + (uint64_t)mid * 16) || f.read(e, 16) != 16) {
-        g_readErr = true;
-        f.close(); g_packOpen = -1;
-        break;
+      if (g_blkPack == i && mid >= g_blkBase && mid < g_blkBase + g_blkCount) {
+        memcpy(e, g_blk + (mid - g_blkBase) * 16, 16);
+      } else {
+        uint32_t base = mid & ~15u;
+        uint32_t n = p.count - base; if (n > 16) n = 16;
+        if (!f.seek(8 + (uint64_t)base * 16) || f.read(g_blk, (int)(n * 16)) != (int)(n * 16)) {
+          g_readErr = true; g_blkPack = -1;
+          f.close(); g_packOpen = -1;
+          bad = true;
+          break;
+        }
+        g_blkPack = i; g_blkBase = base; g_blkCount = n;
+        memcpy(e, g_blk + (mid - base) * 16, 16);
       }
       uint64_t mk;
       memcpy(&mk, e, 8);
       if (mk == k) { pi = i; memcpy(&off, e + 8, 4); memcpy(&len, e + 12, 4); return true; }
       if (mk < k) lo = mid + 1; else hi = mid;
     }
+    if (bad) continue;
   }
   return false;
 }
@@ -122,19 +141,17 @@ bool MapRenderer::exists(int z, int32_t x, int32_t y) {
   CacheEnt &e = g_cache[tslot(k)];
   if (e.key == k && e.st) return e.st == 1;
   g_readErr = false;
-  bool ok;
+  bool ok = false;
+  int pi = -1; uint32_t off = 0, len = 0;
   char p[48];
   tilePath(p, z, x, y);
-  ok = false;
-  if (g_packCount) {
-    int pi; uint32_t off, len;
-    ok = packFind(z, x, y, pi, off, len);
-  }
-
-  if (!ok) ok = SD.exists(p);
+  if (g_packCount) ok = packFind(z, x, y, pi, off, len);
+  if (!ok) { ok = SD.exists(p); pi = -1; }
   if (!ok && g_readErr) { readErrors++; return false; }
   e.key = k;
   e.st = ok ? 1 : 2;
+  e.pi = ok ? (int8_t)pi : -1;
+  e.off = off; e.len = len;
   return ok;
 }
 
@@ -259,8 +276,12 @@ bool MapRenderer::drawTile(M5Canvas &cv, int z, int32_t fx, int32_t fy, int64_t 
   char p[48];
   tilePath(p, z, fx, fy);
   g_fromPack = false;
-  if (g_packCount) {
-
+  uint64_t k = tkey(z, fx, fy);
+  CacheEnt &ce = g_cache[tslot(k)];
+  if (ce.key == k && ce.st == 1 && ce.pi >= 0) {
+    g_hitPack = ce.pi; g_hitOff = ce.off; g_hitLen = ce.len;
+    g_fromPack = true;
+  } else if (g_packCount) {
     if (packFind(z, fx, fy, g_hitPack, g_hitOff, g_hitLen)) g_fromPack = true;
   }
   int rc = g_png->open(p, pngOpen, pngClose, pngRead, pngSeek, pngDraw);
@@ -366,8 +387,8 @@ bool MapRenderer::renderOnce(M5Canvas &cv, double cx, double cy, int z) {
     if (!drawTile(cv, s.z, s.fx, s.fy, s.sx, s.sy, s.scale)) {
       decodeErrors++;
       if (g_skipN < 24) g_skip[g_skipN++] = tkey(s.z, s.fx, s.fy);
-      if (g_packFile) { g_packFile.close(); }
-      g_packOpen = -1;
+      if (g_packFile) {       g_packFile.close(); }
+      g_packOpen = -1; g_blkPack = -1;
       failed = true;
     }
   }

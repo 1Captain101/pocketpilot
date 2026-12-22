@@ -26,6 +26,7 @@ import re
 import struct
 import sys
 import time
+import unicodedata
 import zipfile
 
 try:
@@ -102,6 +103,15 @@ def words(s):
     return [w for w in ascii_lower(s).split() if w]
 
 
+def ascii_fold(s):
+    """Fold accents and symbols to plain ASCII for the device font."""
+    for a, b in (("\u2019", "'"), ("\u2018", "'"), ("\u201c", '"'), ("\u201d", '"'),
+                 ("\u2013", "-"), ("\u2014", "-"), ("\u00b7", "-")):
+        s = s.replace(a, b)
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+    return " ".join(s.split())
+
+
 def trunc_utf8(s, n):
     b = s.encode("utf-8")
     if len(b) <= n:
@@ -120,7 +130,7 @@ class Place:
     def __init__(self, lat, lon, rank, zoom, en, det, extra_keys=()):
         self.lat, self.lon = lat, lon
         self.rank, self.zoom = int(max(0, min(65535, rank))), zoom
-        self.en, self.zh, self.det = en or "", "", det or ""
+        self.en, self.zh, self.det = ascii_fold(en or ""), "", ascii_fold(det or "")
         keys = set()
         search = []
         if self.en:

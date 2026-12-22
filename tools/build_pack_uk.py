@@ -70,6 +70,41 @@ MAJOR_HW = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "prim
 CLASS_ALLOW = {1: 1, 2: 7, 3: 7, 4: 6, 5: 6}
 ALLOW_LUT = np.array([0, 1, 7, 7, 6, 6, 0, 0], dtype=np.uint8)
 ONEWAY_BIT = 0x100
+NO_CAR_BIT = 0x200
+# Access values that close a road or barrier to cars.
+CLOSED_VALUES = ("no", "private")
+OPEN_VALUES = ("yes", "permissive", "designated", "destination", "customers", "delivery")
+# Bit in ways.bin cls byte: the whole way is closed to cars.
+WAY_NO_CAR = 0x80
+
+
+def car_access_value(tags):
+    for k in ("motorcar", "motor_vehicle", "vehicle", "access"):
+        v = (tags.get(k) or "").strip().lower()
+        if v:
+            return v
+    return ""
+
+
+def way_blocks_car(tags):
+    return car_access_value(tags) in CLOSED_VALUES
+
+
+def barrier_blocks_car(tags):
+    b = (tags.get("barrier") or "").strip().lower()
+    if not b:
+        return False
+    v = car_access_value(tags)
+    if v in CLOSED_VALUES:
+        return True
+    if (tags.get("locked") or "").strip().lower() in ("yes", "true", "1"):
+        return True
+    if v in OPEN_VALUES:
+        return False
+    return b in ("bollard", "cycle_barrier", "block", "planter", "chain",
+                 "kissing_gate", "turnstile", "wall")
+
+
 # Maximum road class per tier (lo = motorway..tertiary, xl = motorway..primary)
 TIER_MAXCLS = {"hi": 5, "lo": 2, "xl": 2}
 # Coarse tier uses fewer bends and longer steps so 3000 nodes cover a long leg.
@@ -114,7 +149,8 @@ def scan_ways(pbf, ways_path, xl_path=None, skip_main=False, skip_xl=False):
             n = len(nodes)
             if n < 2:
                 return
-            rec = struct.pack("<bbI", cls, oneway_dir(tags), n)
+            cls_byte = (cls & 7) | (WAY_NO_CAR if way_blocks_car(tags) else 0)
+            rec = struct.pack("<bbI", cls_byte, oneway_dir(tags), n)
             rec += np.fromiter((nd.ref for nd in nodes), dtype="<i8", count=n).tobytes()
             if out is not None:
                 buf.extend(rec)
@@ -236,11 +272,12 @@ def build_ref_ids(ways_path, refs_path, tmp, chunk_refs=16_000_000):
 # ---------------------------------------------------------------------------
 # Pass 2: node coordinates, only for road node ids (merge with refs list)
 # ---------------------------------------------------------------------------
-def scan_nodes(pbf, refs_path, ids_path, lats_path, lons_path):
+def scan_nodes(pbf, refs_path, ids_path, lats_path, lons_path, block_path=None):
     fi = open(ids_path, "wb")
     fl = open(lats_path, "wb")
     fo = open(lons_path, "wb")
-    ids, lats, lons = [], [], []
+    fb = open(block_path, "wb") if block_path else None
+    ids, lats, lons, blocks = [], [], [], []
     state = [0, 0]
     refs = iter_file_i8(refs_path, block=1 << 18)
     cur = [next(refs, None)]
@@ -252,6 +289,9 @@ def scan_nodes(pbf, refs_path, ids_path, lats_path, lons_path):
         ids.clear()
         lats.clear()
         lons.clear()
+        if fb is not None and blocks:
+            fb.write(np.asarray(blocks, dtype="<i8").tobytes())
+            blocks.clear()
 
     class H(osmium.SimpleHandler):
         def node(self, n):
@@ -268,6 +308,8 @@ def scan_nodes(pbf, refs_path, ids_path, lats_path, lons_path):
                 ids.append(nid)
                 lats.append(loc.lat)
                 lons.append(loc.lon)
+                if fb is not None and barrier_blocks_car(n.tags):
+                    blocks.append(nid)
                 state[1] += 1
                 if len(ids) >= 1_000_000:
                     flush()
@@ -281,6 +323,8 @@ def scan_nodes(pbf, refs_path, ids_path, lats_path, lons_path):
     fi.close()
     fl.close()
     fo.close()
+    if fb is not None:
+        fb.close()
     log(f"  nodes scanned: {state[0]}, kept: {state[1]}")
 
 
@@ -292,7 +336,7 @@ def iter_batches(ways_path, maxcls, batch_ways=60000, batch_refs=1_000_000):
     cls_l, ow_l, cnt_l, chunks = [], [], [], []
     nrefs = 0
     for cls, ow, nids in iter_ways(ways_path):
-        if cls > maxcls:
+        if (cls & 7) > maxcls:
             continue
         cls_l.append(cls)
         ow_l.append(ow)
@@ -352,7 +396,7 @@ def edges_complete(paths):
 # ---------------------------------------------------------------------------
 # Tier pass 1+2: node reference counts, geometry, edge temp files
 # ---------------------------------------------------------------------------
-def run_tier_edges(tier, tag, ways_path, ids, lats, lons, tmp, step, bend_deg, min_step):
+def run_tier_edges(tier, tag, ways_path, ids, lats, lons, tmp, step, bend_deg, min_step, blocked=None):
     maxcls = TIER_MAXCLS[tier]
     n_nodes = len(ids)
     cnt = np.zeros(n_nodes, dtype=np.uint8)
@@ -393,6 +437,7 @@ def run_tier_edges(tier, tag, ways_path, ids, lats, lons, tmp, step, bend_deg, m
                 continue
             cl = cls_l[j]
             ow = ow_l[j]
+            way_blocked = bool(cl & WAY_NO_CAR)
             fwd = cl & 7
             rev = cl & 7
             if ow == 1:
@@ -413,7 +458,7 @@ def run_tier_edges(tier, tag, ways_path, ids, lats, lons, tmp, step, bend_deg, m
                 acc += hav(p_la, p_lo, la, lo)
                 if i == n - 1:
                     keep = True
-                elif junc[i] or acc >= step:
+                elif junc[i] or acc >= step or (blocked is not None and blocked[idx_l[i]]):
                     keep = True
                 elif acc >= min_step and i < n - 1:
                     b1 = bearing(p_la, p_lo, la, lo)
@@ -429,14 +474,17 @@ def run_tier_edges(tier, tag, ways_path, ids, lats, lons, tmp, step, bend_deg, m
                         w_m = 1
                     elif w_m > 65535:
                         w_m = 65535
+                    edge_blocked = way_blocked or (blocked is not None and (blocked[cur_i] or blocked[prev_i]))
+                    ef = fwd | (NO_CAR_BIT if edge_blocked else 0)
+                    er = rev | (NO_CAR_BIT if edge_blocked else 0)
                     of.append(prev_i)
                     ot.append(cur_i)
                     od.append(w_m)
-                    ofl.append(fwd)
+                    ofl.append(ef)
                     of.append(cur_i)
                     ot.append(prev_i)
                     od.append(w_m)
-                    ofl.append(rev)
+                    ofl.append(er)
                     prev_i = cur_i
                     acc = 0.0
         if len(of):
@@ -648,7 +696,7 @@ def assemble_rd03(tier, tag, ids, lats, lons, tmp, out_path, grid_n, E):
 
 
 def build_tier(tier, tag, ways_path, ids, lats, lons, tmp, out_path,
-               step, bend_deg, min_step, grid_n, reuse_edges):
+               step, bend_deg, min_step, grid_n, reuse_edges, blocked=None):
     if tier in TIER_GEOM:
         gs, gb, gm = TIER_GEOM[tier]
         step, bend_deg, min_step = max(step, gs), max(bend_deg, gb), max(min_step, gm)
@@ -657,7 +705,7 @@ def build_tier(tier, tag, ways_path, ids, lats, lons, tmp, out_path,
     if E:
         log(f"  [{tier}] reusing edge files: {E} edges")
     else:
-        E = run_tier_edges(tier, tag, ways_path, ids, lats, lons, tmp, step, bend_deg, min_step)
+        E = run_tier_edges(tier, tag, ways_path, ids, lats, lons, tmp, step, bend_deg, min_step, blocked)
     return assemble_rd03(tier, tag, ids, lats, lons, tmp, out_path, grid_n, E)
 
 
@@ -671,7 +719,7 @@ def main():
     ap.add_argument("--step", type=float, default=35.0, help="node spacing in metres")
     ap.add_argument("--bend", type=float, default=6.0, help="min bend angle in degrees")
     ap.add_argument("--min-step", type=float, default=4.0, help="min distance for a bend point in metres")
-    ap.add_argument("--grid", type=int, default=64, help="RD03 grid size")
+    ap.add_argument("--grid", type=int, default=512, help="RD03 grid size")
     ap.add_argument("--tiers", default="hi,lo", help="comma list: hi,lo,xl")
     ap.add_argument("--keep-work", action="store_true")
     ap.add_argument("--reuse", action="store_true", help="reuse ways.bin, refids.bin and node files already in --work")
@@ -687,6 +735,7 @@ def main():
     ids_p = os.path.join(tmp, "ids.bin")
     lats_p = os.path.join(tmp, "lats.bin")
     lons_p = os.path.join(tmp, "lons.bin")
+    block_p = os.path.join(tmp, "blockids.bin")
     tiers = [t.strip() for t in args.tiers.split(",") if t.strip()]
 
     t0 = time.time()
@@ -713,7 +762,7 @@ def main():
         log(f"Reusing node coordinates ({ucount} nodes)")
     else:
         log("Reading node coordinates")
-        scan_nodes(args.pbf, refs_p, ids_p, lats_p, lons_p)
+        scan_nodes(args.pbf, refs_p, ids_p, lats_p, lons_p, block_p)
 
     ids = np.memmap(ids_p, dtype="<i8", mode="r")
     lats = np.memmap(lats_p, dtype="<f4", mode="r")
@@ -721,6 +770,15 @@ def main():
     if len(ids) < 2:
         sys.exit("No road nodes in PBF")
     log(f"Road nodes: {len(ids)}, ways file: {os.path.getsize(ways_p)/1048576:.0f} MB")
+    blocked = None
+    if os.path.exists(block_p) and os.path.getsize(block_p) > 0:
+        blk_ids = np.fromfile(block_p, dtype="<i8")
+        bpos, bvalid = lookup_flat(ids, blk_ids)
+        blocked = np.zeros(len(ids), dtype=bool)
+        blocked[bpos[bvalid]] = True
+        log(f"Car-closed barrier nodes: {int(bvalid.sum())}")
+    else:
+        log("No barrier node file (old work folder?): run without --reuse to add it")
 
     os.makedirs(args.out, exist_ok=True)
     lines = []
@@ -731,7 +789,7 @@ def main():
         tier_ways = xl_p if tier == "xl" else ways_p
         nk, E, s, north, w, e = build_tier(
             tier, args.id + "_" + tier, tier_ways, ids, lats, lons, tmp,
-            out_bin, args.step, args.bend, args.min_step, args.grid, args.reuse_edges)
+            out_bin, args.step, args.bend, args.min_step, args.grid, args.reuse_edges, blocked)
         lines.append(f"{s:.6f} {north:.6f} {w:.6f} {e:.6f} {tier} {bin_name}")
         info.append(f"{tier}: {bin_name}, {nk} nodes, {E} edges, bbox {s:.4f},{w:.4f} to {north:.4f},{e:.4f}")
 
@@ -776,7 +834,7 @@ def main():
     if not args.keep_work:
         keep = set()
         if args.reuse:
-            keep = {"ways.bin", "ways_xl.bin", "refids.bin", "ids.bin", "lats.bin", "lons.bin"}
+            keep = {"ways.bin", "ways_xl.bin", "refids.bin", "ids.bin", "lats.bin", "lons.bin", "blockids.bin"}
             if args.reuse_edges:
                 for t in tiers:
                     for p in edge_paths(args.id + "_" + t, tmp):
