@@ -62,27 +62,67 @@ Without the Cap, the map, search, and saved places still work. You just get no l
 
 ---
 
-## Quick start
+## Quick start for new users
 
-### 1. Install the firmware
+There are three files. You can download all of them from the **Releases** page, or take them from `firmware/`.
 
-Download the latest release from the **Releases** page on GitHub, or use the files in `firmware/`:
+| File | What it is | Put it here |
+|---|---|---|
+| `O-NAV.bin` | Main app. Maps, search, routing, voice guidance. | SD card (install with M5Launcher) |
+| `O-NAV-Sync.bin` | Map downloader. Gets tiles, places, and roads over WiFi. | SD card (install with M5Launcher) |
+| `voice.pak` | Spoken prompts. | SD card at `/map/voice.pak` |
 
-| File | Purpose |
-|---|---|
-| `O-NAV.bin` | Main firmware. Install with **M5Launcher**. |
-| `O-NAV-Sync.bin` | Companion WiFi sync firmware. |
-| `voice.pak` | Spoken prompts. Put it in `/map/` on the SD card. |
+**Map data is not included.** You download your own area straight to the SD card with **O-NAV-Sync**. You do not need a computer or Python for this. O-NAV does not download maps itself; Sync is the separate companion firmware that does that job.
 
-**With M5Launcher (recommended):**
+### What you need
 
-1. Copy `O-NAV.bin` to the SD card.
-2. On the Cardputer: **Launcher → SD → `O-NAV.bin` → Install**.
-3. Start O-NAV.
+- An M5Stack **Cardputer ADV** with the **Cap LoRa-1262** GNSS cap.
+- A microSD card formatted as **FAT32**.
+- A **2.4 GHz WiFi** network with internet access, for the Sync download step.
+- The three files above.
 
-### 2. Add your maps
+### Step 1: Put `voice.pak` on the SD card
 
-Map tiles are **not included**, because the map providers do not allow redistributing them. Build your own personal offline map with the scripts in `tools/`:
+Make a folder called `map` on the SD card. Copy `voice.pak` into it so the path is:
+
+```
+/map/voice.pak
+```
+
+You can do this from any computer with a card reader, or by putting the card in the Cardputer.
+
+### Step 2: Install O-NAV-Sync and download your maps
+
+Sync is a small firmware that runs on the Cardputer. It saves the map files to the same SD card.
+
+1. Copy `O-NAV-Sync.bin` to the SD card.
+2. On the Cardputer: **Launcher → SD → `O-NAV-Sync.bin` → Install**.
+3. Start **O-NAV Sync**.
+4. Press **4** for **WiFi setup**. Scan, pick your 2.4 GHz network, type the password, and connect.
+5. Press **1** for **Map tiles**. Pick the centre (use your GPS location outdoors, or type coordinates). Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
+6. Press **2** for **Places for an area**. Choose 1–10 km around your centre. This fills search and Near me.
+7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets. Larger areas (10–50 km) save main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
+8. Wait for the "saved" message. Press **Enter** or **Tab** to go back.
+9. Install the main firmware: put `O-NAV.bin` on the SD card, then **Launcher → SD → `O-NAV.bin` → Install**.
+
+That is it. The map data stays on the SD card. You can run Sync again later to add another area. You do not need Sync after the download unless you want more map data.
+
+Sync writes the files for you:
+
+```
+/map/voice.pak                  ← you copy this once
+/map/tiles/z/x/y.png            ← Map tiles (Sync)
+/map/places/area_....dat/.idx   ← Search and Near me (Sync)
+/map/roads/index.txt            ← Road map index (Sync)
+/map/roads/<area>_hi.bin        ← Detailed streets (Sync, 1–3 km)
+/map/roads/<area>_lo.bin        ← Main roads (Sync)
+```
+
+**Quick start tip:** for a city walk, start with **5 km of tiles (Z17)**, **5 km of places**, and **3 km of roads**. That is enough for local streets and footpaths. Add a larger area later if you need longer routes.
+
+### Step 3: Build your own map on a computer (optional)
+
+If you do not want to use WiFi on the Cardputer, you can build the same files on a computer with the scripts in `tools/`:
 
 ```
 cd tools
@@ -94,7 +134,7 @@ python build_places.py
 python build_geo.py
 ```
 
-Then put the files on the SD card like this:
+Then copy the results to the SD card:
 
 ```
 SD root/
@@ -111,11 +151,18 @@ SD root/
     └── roads_lo.bin           ← major roads
 ```
 
-Road files for your area can be built from an OpenStreetMap extract with `tools/build_pack_uk.py`. See that script for the file layout. The map providers' terms apply to tiles: download them yourself for personal offline use, and do not publish them.
+You can also build road files from an OpenStreetMap extract with `tools/build_pack_uk.py`. The map providers' terms apply to tiles: download them for personal offline use, and do not publish the tiles.
 
-### 3. Go outside and get a fix
+### Step 4: Get your first fix and start a route
 
-Satellite signals do not pass through roofs or walls. For the first fix, go outside or stand at a window with the Cap facing the sky. Wait 1–5 minutes. Once the top bar shows a fix, pan the map and press **Space** to route to the crosshair, or press **2** for Near me / **3** for Go to.
+Satellite signals do not pass through roofs or walls. Go outside or stand at a window with the Cap facing the sky. Wait 1–5 minutes until the top bar shows a fix.
+
+1. Press **E** to choose **Walk**, **Cycle**, or **Drive**.
+2. Press **2** for **Near me**, or **3** for **Go to** and search.
+3. Pick a place and press **Enter**. The route starts.
+4. Press **R** for the turn-by-turn screen. Put the device in your pocket and let the voice guide you.
+
+If the top bar says **No GPS**, check that the Cap is seated. If search is empty, run Sync again with **Places**. If routing says no road file, run Sync again with **Roads**.
 
 ---
 
