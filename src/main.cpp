@@ -348,6 +348,7 @@ static int navProgSeg = 0;  // last matched route segment (moves forward only)
 static std::vector<uint32_t> routeLegEnds;  // activeRoute index of each stop
 static double replanNextM = 0.0;  // re-plan remaining route when closer (20/10/5 km)
 static uint32_t offRouteHoldMs = 0;  // ignore brief off-route after a new plan
+static int navBeepTurnId = -1;  // last turn node seen, for the turn-done beep
 static const char *routeFailReason = "No road file";
 static bool pickForWpt = false;
 
@@ -2020,6 +2021,7 @@ static void calcRoute() {
   // The plan was made from the position at the start of routing work. The
   // user may have moved since then, so do not call them off route at once.
   offRouteHoldMs = millis() + 12000;
+  navBeepTurnId = -1;
 }
 
 // Re-plan the rest of the route from the current position. Keep the old
@@ -5555,6 +5557,21 @@ void loop() {
           dirty = true;
         }
       }
+    }
+  }
+  // Short beep when a turn has been passed on the route, so the user knows
+  // the turn was taken before the next voice prompt.
+  if (navDue && activeRoute.size() >= 2 && motion.live() && motion.gpsFresh()) {
+    NavResult bn = computeNav(motion.lat(), motion.lon(), true);
+    bool isTurn = bn.kind == NAV_SLIGHT_L || bn.kind == NAV_SLIGHT_R || bn.kind == NAV_LEFT ||
+                  bn.kind == NAV_RIGHT || bn.kind == NAV_SHARP_L || bn.kind == NAV_SHARP_R ||
+                  bn.kind == NAV_UTURN;
+    int curTurn = isTurn ? bn.turnId : -1;
+    if (curTurn != navBeepTurnId) {
+      if (navBeepTurnId >= 0 && navProgSeg >= navBeepTurnId) {
+        if (voiceOn && !M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.tone(1800, 60);
+      }
+      navBeepTurnId = curTurn;
     }
   }
   // Auto-arrival: stop guidance a moment after reaching the destination.

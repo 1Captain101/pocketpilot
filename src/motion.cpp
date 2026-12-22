@@ -16,6 +16,12 @@ static inline float wrap180(float a) {
   while (a < -180.0f) a += 360.0f;
   return a;
 }
+static double motionDistM(double aLat, double aLon, double bLat, double bLon) {
+  const double r = 0.0174532925199433;
+  double s1 = sin((bLat - aLat) * r / 2.0), s2 = sin((bLon - aLon) * r / 2.0);
+  double h = s1 * s1 + cos(aLat * r) * cos(bLat * r) * s2 * s2;
+  return 2.0 * 6371000.0 * asin(sqrt(fmin(1.0, h)));
+}
 
 void MotionFusion::begin() {
   imuOk_ = M5.Imu.isEnabled();
@@ -74,7 +80,9 @@ void MotionFusion::update(uint32_t now, const GnssFix &fix) {
   upx_ = upx; upy_ = upy; upz_ = upz;
 
   // ---- 3. GPS state ----
-  bool gpsOk = fix.valid && fix.lat > -90.0 && fix.lat < 90.0 &&
+  // Reject low-quality fixes (high HDOP). hdop > 50 means "no value given".
+  bool hdopOk = (fix.hdop <= 8.0f || fix.hdop > 50.0f);
+  bool gpsOk = fix.valid && hdopOk && fix.lat > -90.0 && fix.lat < 90.0 &&
                fix.lon > -180.0 && fix.lon < 180.0 &&
                fix.fixMillis != 0 && (now - fix.fixMillis) <= GPS_STALE_MS;
   fixAgeMs_ = fix.fixMillis ? (now - fix.fixMillis) : 999999;
@@ -140,12 +148,44 @@ void MotionFusion::update(uint32_t now, const GnssFix &fix) {
     hdop_ = fix.hdop;
 
     if (newFix) {
-      lastGpsMs_ = fix.fixMillis;
+      // Jump check: a real fix cannot move farther than the speed allows,
+      // plus a margin for acceleration and GPS noise. Skip such a fix, but
+      // accept after 4 rejects in a row so a stale position can recover.
+      bool acceptPos = true, snapPos = false;
+      if (poseValid_ && lastGpsMs_) {
+        double jump = motionDistM(lat_, lon_, fix.lat, fix.lon);
+        uint32_t dtJump = fix.fixMillis - lastGpsMs_;
+        double vmax = fmax((double)fix.speedKmh, (double)speedKmh_) / 3.6;
+        double allowed = fmax(35.0, vmax * (dtJump / 1000.0) * 2.5 + 25.0);
+        if (dtJump > 0 && jump > allowed) {
+          jumpRejects_++;
+          if (jumpRejects_ <= 4) acceptPos = false;
+          else { jumpRejects_ = 0; snapPos = true; }
+        } else {
+          jumpRejects_ = 0;
+        }
+      }
+      uint32_t prevFixMs = lastGpsMs_;
       lastFixSeenMs_ = fix.fixMillis;
-      // Position snaps to the fresh GPS fix.
-      lat_ = fix.lat;
-      lon_ = fix.lon;
-      poseValid_ = true;
+      if (acceptPos) {
+        lastGpsMs_ = fix.fixMillis;
+        if (!poseValid_ || snapPos || prevFixMs == 0) {
+          lat_ = fix.lat;
+          lon_ = fix.lon;
+          poseValid_ = true;
+        } else {
+          // Smooth jitter. Walking/cycling gets more smoothing; a fast car
+          // gets little, so the position stays close to the road.
+          float dtF = (fix.fixMillis - prevFixMs) / 1000.0f;
+          if (dtF < 0.05f) dtF = 0.05f;
+          if (dtF > 2.0f) dtF = 2.0f;
+          float v = fmaxf(fix.speedKmh, speedKmh_);
+          float tau = still_ ? 2.5f : (v < 8.0f ? 1.2f : (v < 25.0f ? 0.6f : 0.25f));
+          float a = 1.0f - expf(-dtF / tau);
+          lat_ += (fix.lat - lat_) * a;
+          lon_ += (fix.lon - lon_) * a;
+        }
+      }
 
       // Smooth GPS speed. Drop quickly when stopping, keep stop at zero.
       float raw = fix.speedKmh;

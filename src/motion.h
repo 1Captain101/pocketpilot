@@ -68,4 +68,5 @@ class MotionFusion {
   float gyroSinceGps_ = 0;
   float lastRawSpeed_ = 0;
   bool haveRawSpeed_ = false;
+  int jumpRejects_ = 0;
 };
