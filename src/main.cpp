@@ -2293,12 +2293,21 @@ static void drawMapView() {
 // Equirectangular projection from PROGMEM Natural Earth lines. Fast integer
 // drawing and bounding-box skipping keep world view quick on the ESP32-S3.
 static void clampAtlasCenter() {
+  // vLat is the place I want to see (kept across zoom out/in). Only the
+  // drawing centre is clamped, so a world view does not erase my latitude.
+  if (vLat > 85.0) vLat = 85.0;
+  if (vLat < -85.0) vLat = -85.0;
+  vLon = geo::wrapLon(vLon);
+}
+
+static inline double atlasDisplayLat() {
   int32_t tr = atlasLatRange(vLevel);
   double maxLat = 90.0 - (tr / 200.0);
   if (maxLat < 0) maxLat = 0;
-  if (vLat > maxLat) vLat = maxLat;
-  if (vLat < -maxLat) vLat = -maxLat;
-  vLon = geo::wrapLon(vLon);
+  double la = vLat;
+  if (la > maxLat) la = maxLat;
+  if (la < -maxLat) la = -maxLat;
+  return la;
 }
 
 static bool atlasXY(double la, double lo, float &x, float &y) {
@@ -2307,7 +2316,7 @@ static bool atlasXY(double la, double lo, float &x, float &y) {
   while (dl > 180.0) dl -= 360.0;
   while (dl < -180.0) dl += 360.0;
   x = SCR_W * 0.5f + (float)(dl * 100.0 * SCR_W / lr);
-  y = MAP_H * 0.5f - (float)((la - vLat) * 100.0 * MAP_H / tr);
+  y = MAP_H * 0.5f - (float)((la - atlasDisplayLat()) * 100.0 * MAP_H / tr);
   return fabs(la) <= 90.0 && x >= -12 && x <= SCR_W + 12 && y >= -12 && y <= MAP_H + 12;
 }
 
@@ -2490,7 +2499,7 @@ static void drawAtlasView() {
   const int32_t lonR = atlasLonRange(vLevel);
   const int32_t latR = atlasLatRange(vLevel);
   const int cxCD = (int)lround(vLon * 100.0);
-  const int cyCD = (int)lround(vLat * 100.0);
+  const int cyCD = (int)lround(atlasDisplayLat() * 100.0);
   drawAtlasFill(atlasLand, sizeof(atlasLand) / sizeof(atlasLand[0]), ATLAS_LAND, cxCD, cyCD, lonR, latR);
   drawAtlasFill(atlasLakes, sizeof(atlasLakes) / sizeof(atlasLakes[0]), ATLAS_LAKE, cxCD, cyCD, lonR, latR);
 
@@ -4398,7 +4407,11 @@ static void panBy(int dxPix, int dyPix) {
     int32_t lr = atlasLonRange(vLevel), tr = atlasLatRange(vLevel);
     if (tr >= 18000) dyPix = 0;  // world view: no vertical pan
     vLon = geo::wrapLon(vLon + (double)dxPix * lr / 100.0 / SCR_W);
-    vLat -= (double)dyPix * tr / 100.0 / MAP_H;
+    vLat = atlasDisplayLat() - (double)dyPix * tr / 100.0 / MAP_H;
+    double maxLat = 90.0 - (tr / 200.0);
+    if (maxLat < 0) maxLat = 0;
+    if (vLat > maxLat) vLat = maxLat;
+    if (vLat < -maxLat) vLat = -maxLat;
     clampAtlasCenter();
     if (page == 0) { setPreviewFill(); previewPan(dxPix, dyPix); showPreview(); return; }
   } else {
