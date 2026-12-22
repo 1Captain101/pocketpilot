@@ -12,11 +12,13 @@ All files are in the Linux root folder `/` and on the release page.
 | Cover image | `/m5burner-cover.png` | Upload in the **Cover** field, if one is shown. 1600×900, 145 KB. |
 | Four-screen collage | `/screen-collage.png` | Upload as a gallery image, or use in the description. 1600×900, 274 KB. |
 | Screen images | `/screen-map.png`, `/screen-direction.png`, `/screen-home.png`, `/screen-saved.png` | Extra gallery images if the form has room. |
+| Poster | `/poster-6-device-map.jpg` | Optional gallery or promo image. A rendered Cardputer ADV body with a real O-NAV screen. Label it as a mockup. 1600×2400, 393 KB. |
 
 Download links:
 - https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/O-NAV-merged.bin
 - https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/m5burner-cover.png
 - https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/screen-collage.png
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/poster-6-device-map.jpg
 
 ## 2. Open the upload form
 

@@ -39,6 +39,17 @@ Walk, cycle, or drive with spoken turn-by-turn prompts in your pocket. The scree
 
 O-NAV-Sync is the companion app that downloads map tiles, places, and roads over WiFi to the SD card. Read the [O-NAV-Sync beginner guide](docs/sync-guide.md) for every key and what to expect.
 
+### Posters
+
+Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV body. Poster 9 is a real photo of the device in a dark room, with only the screen brightened.
+
+| | |
+|---|---|
+| ![O-NAV map on a rendered Cardputer ADV](docs/poster-6-device-map.jpg) | ![O-NAV place search on a rendered Cardputer ADV](docs/poster-7-device-search.jpg) |
+| *MOCKUP · REAL O-NAV SCREEN* — Your city. In your pocket. | *MOCKUP · REAL O-NAV SCREEN* — Where to? Just type it. |
+| ![O-NAV home menu on a rendered Cardputer ADV](docs/poster-8-device-home.jpg) | ![O-NAV map on a real Cardputer ADV in a dark room](docs/poster-9-real-dark.jpg) |
+| *MOCKUP · REAL O-NAV SCREEN* — Three keys. One whole city. | *REAL DEVICE · REAL SCREEN · DARK ROOM* — Out of signal. Still on route. |
+
 ---
 
 ## Why O-NAV?
