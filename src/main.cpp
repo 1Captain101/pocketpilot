@@ -104,6 +104,7 @@ static bool voiceOn = true;  // voice prompts from /map/voice/ (works in map and
 static bool voiceKick = false;  // speak the first instruction right after a route is planned
 // ETA mode: 0 walk, 1 cycle, 2 drive (key E)
 static int etaMode = 0;
+static int activeRouteMode = -1;  // travel mode that built activeRoute (-1 unknown)
 static const float ETA_MPH[] = {3.0f, 10.0f, 20.0f};  // UK: walk, cycle, drive (city)
 static const float ETA_KMH_METRIC[] = {5.0f, 15.0f, 30.0f};
 static bool ukUnits = true;  // true: miles, yards, mph. false: km, m, km/h (key U)
@@ -2043,6 +2044,7 @@ static void calcRoute() {
     routeLegEnds.push_back((uint32_t)(activeRoute.size() - 1));
   }
   activeRouteIsStreet = allSt;
+  activeRouteMode = activeRoute.size() >= 2 ? etaMode : -1;
   pinValid = true; pinLat = waypoints.back().lat; pinLon = waypoints.back().lon;
   strncpy(pinName, waypoints.back().name, 63);
   if (activeRoute.size() >= 2) voiceEtaNext = 0;  // announce the ETA for the new route
@@ -5443,13 +5445,23 @@ static void handleKeys() {
             else if (ukUnits) snprintf(t, sizeof(t), "Mode: %s (%.0f mph)", ETA_NAMES[etaMode], ETA_MPH[etaMode]);
             else snprintf(t, sizeof(t), "Mode: %s (%.0fkm/h)", ETA_NAMES[etaMode], ETA_KMH_METRIC[etaMode]);
             saveSettings();
-            // Different travel modes use different roads/costs. Wait 800 ms
-            // for more E presses, then replan once for the final mode.
+            // Walk and Cycle use the same roads and costs in this firmware
+            // (same edges, same penalties, same node masks), so switching
+            // between them only changes ETA and prompt timing. Drive needs a
+            // new route. Wait 800 ms for more E presses, then replan once for
+            // the final mode only when the route profile really changed.
             // Replan only when there is a live route. Saved or leftover
             // waypoints with no active route must not start a route by themselves.
             if (!waypoints.empty() && activeRoute.size() >= 2) {
-              modeReplanPending = true;
-              modeReplanDue = millis() + 800;
+              bool sameFoot = (activeRouteMode == 0 || activeRouteMode == 1) && etaMode != 2;
+              if (sameFoot) {
+                modeReplanPending = false;
+                voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1;
+                voiceAlmost = false; voiceKick = true;
+              } else {
+                modeReplanPending = true;
+                modeReplanDue = millis() + 800;
+              }
             } else {
               modeReplanPending = false;
             }
@@ -5604,18 +5616,24 @@ void loop() {
   if (modeReplanPending && (int32_t)(millis() - modeReplanDue) >= 0) {
     modeReplanPending = false;
     if (!waypoints.empty() && activeRoute.size() >= 2) {
-      showToast("Rerouting...");
-      drawBars();
-      showBusy("Rerouting", "Travel mode");
-      playRerouteVoice();  // full clip first, then the routing work
-      bool ok = replanRest();
-      if (ok) {
-        setReplanFromLen();
-        showToast("Route ready!");
-      } else if (activeRouteIsStreet) {
-        char ft[64];
-        snprintf(ft, sizeof(ft), "Reroute failed %s", routeFailReason);
-        showToast(ft);
+      // Fast E presses can land back on Walk/Cycle after passing Drive.
+      if ((activeRouteMode == 0 || activeRouteMode == 1) && etaMode != 2) {
+        voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1;
+        voiceAlmost = false; voiceKick = true;
+      } else {
+        showToast("Rerouting...");
+        drawBars();
+        showBusy("Rerouting", "Travel mode");
+        playRerouteVoice();  // full clip first, then the routing work
+        bool ok = replanRest();
+        if (ok) {
+          setReplanFromLen();
+          showToast("Route ready!");
+        } else if (activeRouteIsStreet) {
+          char ft[64];
+          snprintf(ft, sizeof(ft), "Reroute failed %s", routeFailReason);
+          showToast(ft);
+        }
       }
       dirty = true;
     }
