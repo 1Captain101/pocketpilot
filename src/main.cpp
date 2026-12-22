@@ -68,7 +68,6 @@ static const int PAGES = 4;
 static const int PAGE_SEARCH = 4;
 static const int PAGE_HOME = 6;
 static const int PAGE_SAVED = 9;
-static const int PAGE_LOOP = 10;
 static int homeSel = 0;
 static int mapCard = 0;      // map action card: 0 closed, 1 open
 static int mapCardSel = 0;
@@ -79,9 +78,6 @@ static int savedPageTop = 0;
 static bool searchRoute = false;
 static int searchReturnPage = 0;
 static bool coordForRoute = false;
-static int loopSel = 2;  // Round trip time choice: 30 min default
-static bool loopActive = false;  // the active route is a Round trip loop
-static int loopActiveSel = 2;    // its time choice (ms 10..60 min index)
 
 
 static bool placesOk = false;
@@ -212,14 +208,14 @@ static const uint16_t H_VIOLET = 0xACBF;  // soft violet
 static const uint16_t H_ROSE = 0xFB71;    // muted rose
 
 static void drawHeader(const char *title) {
-  view.fillSmoothRoundRect(4, 1, SCR_W - 8, 16, 7, H_PANEL);
-  view.drawRoundRect(4, 1, SCR_W - 8, 16, 7, H_LINE);
-  view.fillSmoothRoundRect(8, 4, 3, 10, 2, H_ACCENT);
+  // Flat, quiet title line with a hairline rule: clean and official.
+  view.fillRect(0, 0, SCR_W, 18, H_BG);
   view.setFont(&fonts::FreeSansBold9pt7b);
   view.setTextColor(H_TEXT);
-  view.setCursor(15, 2);
+  view.setCursor(10, 1);
   view.print(title);
   view.setFont(&fonts::Font0);
+  view.fillRect(10, 17, SCR_W - 20, 1, H_LINE);
 }
 
 
@@ -1984,15 +1980,15 @@ static bool replanRest() {
   std::vector<RoutePt> oldR = activeRoute;
   double oldKm = activeRouteKm;
   bool oldSt = activeRouteIsStreet;
-  // Drop loop/stop waypoints already passed, so a reroute on a round trip
-  // does not send the user back to the start.
+  // Drop stop waypoints already passed, so a reroute does not send the
+  // user back to an earlier stop.
   size_t passed = 0;
   while (passed + 1 < waypoints.size() && passed < routeLegEnds.size() &&
          navProgSeg >= (int)routeLegEnds[passed]) passed++;
   if (passed > 0) {
     waypoints.erase(waypoints.begin(), waypoints.begin() + passed);
     if (wptSel >= (int)passed) wptSel -= (int)passed; else wptSel = 0;
-    if (!loopActive) saveWpts();
+    saveWpts();
   }
   calcRoute();
   if (oldSt && !activeRouteIsStreet) {
@@ -2204,7 +2200,7 @@ static void drawMapView() {
       }
     }
   }
-  if (!loopActive) for (size_t i = 0; i < waypoints.size(); i++) {
+  for (size_t i = 0; i < waypoints.size(); i++) {
     int wx, wy; if (worldToScreen(waypoints[i].lat, waypoints[i].lon, z, cx, cy, wx, wy)) {
       view.fillCircle(wx, wy, 5, 0xF81F); view.setFont(&fonts::Font0); view.setTextColor(0xFFFF); view.setCursor(wx - 2, wy - 5); view.printf("%d", (int)i + 1);
     }
@@ -2728,11 +2724,10 @@ static void runSearch() {
 
 static void drawSearchView() {
   view.fillSprite(H_BG);
-  // Header pill: what we search for and how many results.
-  view.fillSmoothRoundRect(4, 1, SCR_W - 8, 16, 7, H_PANEL);
+  // Title line: what we search for and how many results.
   view.setFont(&fonts::FreeSansBold9pt7b);
-  view.setTextColor(H_ACCENT);
-  view.setCursor(10, 2);
+  view.setTextColor(H_TEXT);
+  view.setCursor(10, 1);
   char hin[52], head[52];
   if (sNearby && !sQuery[0]) snprintf(hin, sizeof(hin), "Near you");
   else if (sQuery[0]) snprintf(hin, sizeof(hin), "%s%s", searchRoute ? "Go: " : "Find: ", sQuery);
@@ -2745,10 +2740,11 @@ static void drawSearchView() {
   if (sSearched && (sQuery[0] || sNearby)) {
     char c[12];
     sprintf(c, "%d", sCount);
-    view.setTextColor(sCount ? H_OK : H_WARN);
-    view.setCursor(SCR_W - view.textWidth(c) - 9, 5);
+    view.setTextColor(sCount ? H_MINT : H_WARN);
+    view.setCursor(SCR_W - view.textWidth(c) - 10, 5);
     view.print(c);
   }
+  view.fillRect(10, 17, SCR_W - 20, 1, H_LINE);
   if (!placesOk) {
     view.setTextColor(H_WARN);
     view.setCursor(8, 24); view.print("No place database on SD");
@@ -2793,8 +2789,10 @@ static void drawSearchView() {
     const PlaceRec &p = sRes[sTop + r];
     int y = Y0 + r * RH;
     bool sel = (sTop + r) == sSel;
-    if (sel) view.fillSmoothRoundRect(9, y, SCR_W - 18, RH - 1, 6, H_ACCENT);
-    else if (r < shown - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
+    if (sel) {
+      view.fillSmoothRoundRect(9, y, SCR_W - 18, RH - 1, 6, H_PANEL2);
+      view.fillSmoothRoundRect(11, y + 3, 3, RH - 7, 1, H_ACCENT);
+    } else if (r < shown - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
     char d[24] = "", line[96];
     fmtDist(p.distKm, d);
     // Near me: the name gets the full row; distance and type go below.
@@ -2802,10 +2800,10 @@ static void drawSearchView() {
     else if (d[0] && hp) { strcat(d, " "); strcat(d, dirName(la, lo, p.lat, p.lon)); }
     int dw = view.textWidth(d);
     fitText(view, nameOf(p), SCR_W - dw - 28, line, sizeof(line));
-    view.setTextColor(sel ? H_BG : H_TEXT);
-    view.setCursor(14, y + 3);
+    view.setTextColor(H_TEXT);
+    view.setCursor(16, y + 3);
     view.print(line);
-    view.setTextColor(sel ? H_BG : H_CYAN);
+    view.setTextColor(sel ? H_ACCENT : H_SUBTLE);
     view.setCursor(SCR_W - 14 - dw, y + 3);
     view.print(d);
   }
@@ -2826,7 +2824,7 @@ static void drawSearchView() {
     } else snprintf(dt, sizeof(dt), "%s", det[0] ? det : "Place");
     view.fillSmoothRoundRect(6, 95, SCR_W - 12, 13, 6, H_PANEL);
     fitText(view, dt, SCR_W - 24, dl, sizeof(dl));
-    view.setTextColor(H_CYAN);
+    view.setTextColor(H_SUBTLE);
     view.setCursor(12, 98);
     view.print(dl);
   }
@@ -2947,11 +2945,11 @@ static void drawCoordView() {
     for (int r = 0; r < 4 && top + r < (int)savedLocs.size(); r++) {
       int idx = top + r, y = 20 + r * 15;
       bool sel = idx == savedSel;
-      if (sel) view.fillSmoothRoundRect(4, y - 1, SCR_W - 8, 14, 6, H_ACCENT);
-      else view.fillSmoothRoundRect(4, y - 1, SCR_W - 8, 14, 6, H_PANEL);
+      view.fillSmoothRoundRect(4, y - 1, SCR_W - 8, 14, 6, sel ? H_PANEL2 : H_PANEL);
+      if (sel) view.fillSmoothRoundRect(7, y + 2, 3, 8, 1, H_ACCENT);
       char line[52];
       snprintf(line, sizeof(line), "%s", savedLocs[idx].name);
-      view.setTextColor(sel ? H_BG : H_TEXT); view.setCursor(10, y + 2); view.print(line);
+      view.setTextColor(H_TEXT); view.setCursor(12, y + 2); view.print(line);
     }
     view.setCursor(8, 85); view.setTextColor(H_DIM);
     if (savedRenaming) {
@@ -2968,7 +2966,7 @@ static void drawCoordView() {
   int n = buildWhereList();
   if (whereSel >= n) whereSel = n - 1;
   if (whereSel < 0) whereSel = 0;
-  const int ROWS = 5, RH = 15, Y0 = 21;
+  const int ROWS = 6, RH = 14, Y0 = 20;
   if (whereSel < whereTop) whereTop = whereSel;
   if (whereSel >= whereTop + ROWS) whereTop = whereSel - ROWS + 1;
   if (whereTop > n - ROWS) whereTop = n - ROWS > 0 ? n - ROWS : 0;
@@ -2978,16 +2976,18 @@ static void drawCoordView() {
     int idx = whereTop + r;
     int y = Y0 + r * RH;
     bool sel = idx == whereSel;
-    if (sel) view.fillSmoothRoundRect(9, y, SCR_W - 18, RH - 1, 6, H_ACCENT);
-    else if (r < shown - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
+    if (sel) {
+      view.fillSmoothRoundRect(9, y, SCR_W - 18, RH - 1, 6, H_PANEL2);
+      view.fillSmoothRoundRect(11, y + 3, 3, RH - 7, 1, H_ACCENT);
+    } else if (r < shown - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
     const WhereItem &it = whereBuf.item[idx];
     char lab[32];
     int tw = view.textWidth(it.tag);
     fitText(view, it.label, SCR_W - 26 - tw - 8, lab, sizeof(lab));
-    view.setTextColor(sel ? H_BG : H_TEXT);
-    view.setCursor(14, y + 3);
+    view.setTextColor(H_TEXT);
+    view.setCursor(16, y + 3);
     view.print(lab);
-    view.setTextColor(sel ? H_BG : H_CYAN);
+    view.setTextColor(sel ? H_ACCENT : H_SUBTLE);
     view.setCursor(SCR_W - 14 - tw, y + 3);
     view.print(it.tag);
   }
@@ -3004,7 +3004,7 @@ static void drawHelpView() {
       "; . , / pan   = / - zoom   H help",
       "Enter: place menu   F: centre on me",
       "Space: route to map centre",
-      "Home: 1 Explore 2 Near me 3 Go L Loop",
+      "Home: 1 Explore 2 Near me 3 Go",
       "4 Saved  5 Settings  6 Info  H Help",
       "G: route home   J J set home",
       "K K set work   Del: back",
@@ -3028,7 +3028,7 @@ static void drawSettingsView() {
     if (rowI > 0) view.fillRect(16, y - 2, SCR_W - 32, 1, H_LINE);
     view.setTextColor(H_DIM); view.setCursor(16, y); view.print(name);
     view.setTextColor(c); view.setCursor(104, y); view.print(val);
-    view.setTextColor(H_CYAN); view.setCursor(SCR_W - 26, y); view.print(key);
+    view.setTextColor(H_ACCENT); view.setCursor(SCR_W - 26, y); view.print(key);
     y += 11;
     rowI++;
   };
@@ -3930,7 +3930,7 @@ static void drawBars() {
   topBar.setTextColor(C_TEXT);
   sprintf(s, " Sat%d/%d", gnss.fix.valid ? gnss.fix.satsUsed : 0, gnss.visibleCount());
   topBar.print(s);
-  static const char *PN[] = {"", "Settings", "Info", "Help", "Find", "Where to", "Home", "", "", "Saved", "Round trip"};
+  static const char *PN[] = {"", "Settings", "Info", "Help", "Find", "Where to", "Home", "", "", "Saved"};
   if (page == 0) {
     if (dirMode) sprintf(s, " Guide");
     else if (isGlobe(vLevel)) sprintf(s, " Atlas%d", vLevel + 1);
@@ -3971,9 +3971,6 @@ static void drawBars() {
   } else if (page == PAGE_SEARCH) {
     botBar.setTextColor(H_DIM);
     printL("; . pick   Enter go   Del back");
-  } else if (page == PAGE_LOOP) {
-    botBar.setTextColor(H_DIM);
-    printL("Enter: plan   ; . pick   Del: back");
   } else if (page == PAGE_COORD) {
     botBar.setTextColor(H_DIM);
     if (coordMode == 1) printL("Enter: next   Del: back");
@@ -4087,18 +4084,14 @@ static void openGoTo() {
   whereSel = 0; whereTop = 0;
   page = PAGE_COORD; dirty = true;
 }
-static int homeRowCount() { return 4; }
+static int homeRowCount() { return 3; }
 static const char *homeRowLabel(int i) {
-  static const char *L[] = {"Explore", "Near me", "Go to", "Round trip"};
-  return (i >= 0 && i < 4) ? L[i] : "";
+  static const char *L[] = {"Explore", "Near me", "Go to"};
+  return (i >= 0 && i < 3) ? L[i] : "";
 }
 static const char *homeRowKey(int i) {
-  static const char *K[] = {"1", "2", "3", "L"};
-  return (i >= 0 && i < 4) ? K[i] : "";
-}
-static void openLoop() {
-  loopSel = 2;
-  page = PAGE_LOOP; dirty = true;
+  static const char *K[] = {"1", "2", "3"};
+  return (i >= 0 && i < 3) ? K[i] : "";
 }
 static void openMapCard() {
   if (pinValid && geo::distM(pinLat, pinLon, vLat, vLon) < 25.0) {
@@ -4118,216 +4111,7 @@ static void homeSelect(int i) {
       dirty = true; break;
     case 1: openNearby(); break;
     case 2: openGoTo(); break;
-    case 3: openLoop(); break;
     default: break;
-  }
-}
-
-// Round trip: choose a time, and O-NAV plans a loop back to the start.
-// The target distance follows the travel mode (Walk, Cycle or Drive).
-static const int LOOP_TIMES[] = {10, 20, 30, 45, 60};
-static const int LOOP_N = 5;
-static double loopTargetKm(int idx) {
-  if (idx < 0) idx = 0; if (idx >= LOOP_N) idx = LOOP_N - 1;
-  return ((double)LOOP_TIMES[idx] / 60.0) * (double)ETA_KMH_METRIC[etaMode];
-}
-static bool loopPoint(double lat, double lon, double brgDeg, double distKm, double &outLat, double &outLon) {
-  const double R = 6371.0;
-  double brg = geo::d2r(brgDeg), d = distKm / R;
-  double la1 = geo::d2r(lat), lo1 = geo::d2r(lon);
-  double la2 = asin(sin(la1) * cos(d) + cos(la1) * sin(d) * cos(brg));
-  double lo2 = lo1 + atan2(sin(brg) * sin(d) * cos(la1), cos(d) - sin(la1) * sin(la2));
-  outLat = geo::r2d(la2);
-  outLon = geo::wrapLon(geo::r2d(lo2));
-  return isfinite(outLat) && isfinite(outLon);
-}
-// Snap one round-trip via point to the nearest real road node of the
-// detailed street file for the current mode (road-class edge, allowed mode)
-// within 500 m. This keeps loop legs on the street graph, so a via point in a
-// park or on a footpath does not make the leg fail or jump.
-static bool snapToRoadNode(double lat, double lon, double &oLat, double &oLon) {
-  if (!sdOk) return false;
-  const char *path = pickRoadFileTier("hi", lat, lon, lat, lon);
-  if (!path) path = "/map/roads/roads_hi.bin";
-  if (!SD.exists(path)) path = "/map/roads_hi.bin";
-  if (!SD.exists(path)) path = "/map/roads.bin";
-  File f = SD.open(path, FILE_READ);
-  if (!f) return false;
-  char mg[4]; uint32_t nCnt = 0, eCnt = 0;
-  bool found = false;
-  if (f.read((uint8_t *)mg, 4) == 4 && !memcmp(mg, "RD03", 4) &&
-      f.read((uint8_t *)&nCnt, 4) == 4 && f.read((uint8_t *)&eCnt, 4) == 4 &&
-      nCnt > 0 && nCnt <= 40000000) {
-    uint16_t gridN = 0, res = 0;
-    float a0 = 0, a1 = 0, o0 = 0, o1 = 0;
-    if (f.read((uint8_t *)&gridN, 2) == 2 && f.read((uint8_t *)&res, 2) == 2 &&
-        f.read((uint8_t *)&a0, 4) == 4 && f.read((uint8_t *)&a1, 4) == 4 &&
-        f.read((uint8_t *)&o0, 4) == 4 && f.read((uint8_t *)&o1, 4) == 4 &&
-        gridN >= 1 && gridN <= 1024 && a1 > a0 && o1 > o0) {
-      const double maxM = 500.0;
-      const uint32_t nodeBase = 32 + (uint32_t)(gridN * gridN + 1) * 4;
-      const uint32_t eBase = nodeBase + nCnt * 16;
-      double laSpan = a1 - a0, loSpan = o1 - o0;
-      double dLat = maxM / 111320.0;
-      double dLon = maxM / (111320.0 * fmax(0.05, cos(geo::d2r(lat))));
-      int gx0 = (int)floor((lon - dLon - o0) / loSpan * gridN), gx1 = (int)floor((lon + dLon - o0) / loSpan * gridN);
-      int gy0 = (int)floor((lat - dLat - a0) / laSpan * gridN), gy1 = (int)floor((lat + dLat - a0) / laSpan * gridN);
-      if (gx0 < 0) gx0 = 0;
-      if (gy0 < 0) gy0 = 0;
-      if (gx1 >= gridN) gx1 = gridN - 1;
-      if (gy1 >= gridN) gy1 = gridN - 1;
-      struct RC { float d; uint32_t idx, off; uint16_t cnt; };
-      static RoadNode nbuf[256];
-      static RC cd[32];
-      int nc = 0;
-      for (int gy = gy0; gy <= gy1; gy++) {
-        for (int gx = gx0; gx <= gx1; gx++) {
-          uint32_t rs[2];
-          if (!f.seek(32 + (uint32_t)(gy * gridN + gx) * 4)) continue;
-          if (f.read((uint8_t *)rs, 8) != 8) continue;
-          uint32_t a = rs[0], b = rs[1];
-          if (a > nCnt) a = nCnt;
-          if (b > nCnt) b = nCnt;
-          for (uint32_t i = a; i < b; i += 256) {
-            uint32_t n = (b - i) < 256 ? (b - i) : 256;
-            if (!f.seek(nodeBase + (uint64_t)i * 16)) break;
-            if (f.read((uint8_t *)nbuf, n * 16) != (int)(n * 16)) break;
-            for (uint32_t k = 0; k < n; k++) {
-              if (nbuf[k].pad != 0 && !(nbuf[k].pad & modeNodeBit())) continue;
-              double dd = geo::distM(lat, lon, nbuf[k].lat, nbuf[k].lon);
-              if (dd > maxM) continue;
-              RC c = {(float)dd, i + k, nbuf[k].edgeOff, nbuf[k].edgeCnt};
-              if (nc < 32) cd[nc++] = c;
-              else {
-                int wi = 0;
-                for (int q = 1; q < nc; q++) if (cd[q].d > cd[wi].d) wi = q;
-                if (c.d < cd[wi].d) cd[wi] = c;
-              }
-            }
-          }
-        }
-      }
-      for (int x = 1; x < nc; x++) {
-        RC t = cd[x]; int y = x - 1;
-        while (y >= 0 && cd[y].d > t.d) { cd[y + 1] = cd[y]; y--; }
-        cd[y + 1] = t;
-      }
-      RoadEdge eb[32];
-      for (int x = 0; x < nc && !found; x++) {
-        int lim = cd[x].cnt < 32 ? cd[x].cnt : 32;
-        if (lim <= 0) continue;
-        if (!f.seek(eBase + (uint32_t)cd[x].off * 8)) continue;
-        if (f.read((uint8_t *)eb, lim * 8) != lim * 8) continue;
-        bool road = false;
-        for (int k = 0; k < lim; k++) {
-          int cls = roadClass(eb[k].pad);
-          if (cls >= 1 && cls <= 3 && edgeAllowed(eb[k].pad, etaMode)) { road = true; break; }
-        }
-        if (!road) continue;
-        RoadNode nd;
-        if (!f.seek(nodeBase + (uint64_t)cd[x].idx * 16)) continue;
-        if (f.read((uint8_t *)&nd, 16) != 16) continue;
-        oLat = nd.lat; oLon = nd.lon; found = true;
-      }
-    }
-  }
-  f.close();
-  return found;
-}
-
-static void startLoopTrip() {
-  double cLat = vLat, cLon = vLon;
-  if (motion.live()) { cLat = motion.lat(); cLon = motion.lon(); }
-  else if (!havePos(cLat, cLon) && homeValid) { cLat = homeLat; cLon = homeLon; }
-  double km = loopTargetKm(loopSel);
-  // Out and back: one turn point about half the trip away, then back to the
-  // start. A street route is longer than the straight line, so the turn point
-  // is closer than half the target. This works on real streets (the old
-  // circle of 6 points often hit rivers, fields or paths and failed).
-  double lf = etaMode == 0 ? 1.20 : 1.30;
-  double half = (km * 0.5) / lf;
-  if (half < 0.10) half = 0.10;
-  // Use the heading only when really moving; a still GPS heading is noise.
-  double brg = 0.0;
-  if (motion.live() && motion.haveHeading() && motion.speedKmh() >= 3.0f) brg = motion.headingDeg();
-  showToast("Planning round trip...");
-  drawBars();
-  showBusy("Round trip", ETA_NAMES[etaMode]);
-  std::vector<Waypoint> oldW = waypoints;
-  std::vector<RoutePt> oldR = activeRoute;
-  double oldKm = activeRouteKm; bool oldSt = activeRouteIsStreet;
-  std::vector<uint32_t> oldEnds = routeLegEnds; int oldProg = navProgSeg;
-  bool oldPinV = pinValid;
-  int8_t oldDest = destSide;
-  double oldPinLat = pinLat, oldPinLon = pinLon;
-  char oldPinName[64]; strncpy(oldPinName, pinName, 63); oldPinName[63] = 0;
-  static const double turnOffs[4] = {0.0, 180.0, 90.0, 270.0};
-  bool found = false;
-  for (int a = 0; a < 4 && !found; a++) {
-    double pLat = cLat, pLon = cLon;
-    if (!loopPoint(cLat, cLon, brg + turnOffs[a], half, pLat, pLon)) continue;
-    double qLat = 0, qLon = 0;
-    if (snapToRoadNode(pLat, pLon, qLat, qLon)) { pLat = qLat; pLon = qLon; }
-    waypoints.clear();
-    Waypoint wv = {pLat, pLon, ""}; snprintf(wv.name, sizeof(wv.name), "Turn");
-    waypoints.push_back(wv);
-    Waypoint ws = {cLat, cLon, ""}; snprintf(ws.name, sizeof(ws.name), "Start");
-    waypoints.push_back(ws);
-    calcRoute();
-    // Accept a street route near the chosen time; else try another direction.
-    if (activeRouteIsStreet && activeRouteKm >= km * 0.25 && activeRouteKm <= km * 2.5) found = true;
-  }
-  if (!found) {
-    waypoints.swap(oldW); wptSel = 0;
-    activeRoute.swap(oldR); activeRouteKm = oldKm; activeRouteIsStreet = oldSt;
-    routeLegEnds.swap(oldEnds); navProgSeg = oldProg;
-    pinValid = oldPinV; destSide = oldDest; pinLat = oldPinLat; pinLon = oldPinLon;
-    strncpy(pinName, oldPinName, 63); pinName[63] = 0;
-    loopActive = false;
-    showToast(routeFailReason[0] ? routeFailReason : "No road loop here");
-    dirty = true;
-    return;
-  }
-  wptSel = 0;
-  voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceKick = true;
-  resetTrip();
-  setReplanFromLen();
-  loopActive = true; loopActiveSel = loopSel;
-  vLat = cLat; vLon = cLon;
-  if (vLevel < 15) vLevel = 16;
-  follow = true; page = 0; dirMode = true; dirty = true;
-  showToast("Round trip ready!");
-}
-static void drawLoopView() {
-  view.fillSprite(H_BG);
-  drawHeader("Round trip");
-  view.setFont(&fonts::Font0);
-  char sub[64], out[64];
-  snprintf(sub, sizeof(sub), "%s out and back: pick time", ETA_NAMES[etaMode]);
-  fitText(view, sub, SCR_W - 16, out, sizeof(out));
-  view.setTextColor(H_DIM);
-  view.setCursor(8, 21);
-  view.print(out);
-  if (loopSel < 0) loopSel = 0;
-  if (loopSel >= LOOP_N) loopSel = LOOP_N - 1;
-  const int RH = 14, Y0 = 32;
-  view.fillSmoothRoundRect(6, Y0 - 1, SCR_W - 12, LOOP_N * RH + 2, 10, H_PANEL);
-  for (int r = 0; r < LOOP_N; r++) {
-    int y = Y0 + r * RH;
-    bool sel = r == loopSel;
-    if (sel) view.fillSmoothRoundRect(9, y, SCR_W - 18, RH - 1, 6, H_ACCENT);
-    else if (r < LOOP_N - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
-    char tm[16], ds[16], right[24];
-    snprintf(tm, sizeof(tm), "%d min", LOOP_TIMES[r]);
-    fmtDist((float)loopTargetKm(r), ds);
-    snprintf(right, sizeof(right), "~%s", ds);
-    int rw = view.textWidth(right);
-    view.setTextColor(sel ? H_BG : H_TEXT);
-    view.setCursor(14, y + 3);
-    view.print(tm);
-    view.setTextColor(sel ? H_BG : H_CYAN);
-    view.setCursor(SCR_W - 14 - rw, y + 3);
-    view.print(right);
   }
 }
 
@@ -4391,37 +4175,37 @@ static void drawHomeView() {
     }
   }
 
-  // Four compact rounded cards. One bright choice, clear key chips.
+  // Three compact rounded cards. One bright choice, clear key chips.
   int n = homeRowCount();
   if (homeSel >= n) homeSel = n - 1;
   if (homeSel < 0) homeSel = 0;
-  const int x0 = 10, cw = SCR_W - 20, ch = 20, gap = 1, y0 = 15;
+  const int x0 = 10, cw = SCR_W - 20, ch = 24, gap = 2, y0 = 15;
   static const uint16_t rowTone[] = {H_CYAN, H_MINT, H_ORANGE, H_VIOLET};
   for (int r = 0; r < n; r++) {
     int y = y0 + r * (ch + gap);
     bool sel = r == homeSel;
     uint16_t tone = rowTone[r % 4];
     if (sel) {
-      view.fillSmoothRoundRect(x0, y, cw, ch, 9, H_ACCENT);
-      view.fillSmoothRoundRect(x0 + cw - 32, y + 2, 22, 15, 6, H_BG);
+      view.fillSmoothRoundRect(x0, y, cw, ch, 10, H_ACCENT);
+      view.fillSmoothRoundRect(x0 + cw - 32, y + 4, 22, 16, 6, H_BG);
       view.setTextColor(H_ACCENT);
     } else {
-      view.fillSmoothRoundRect(x0, y, cw, ch, 9, H_PANEL);
-      view.drawRoundRect(x0, y, cw, ch, 9, H_LINE);
-      view.fillSmoothRoundRect(x0 + 4, y + 4, 3, ch - 8, 1, tone);
-      view.fillSmoothRoundRect(x0 + cw - 32, y + 2, 22, 15, 6, H_PANEL2);
+      view.fillSmoothRoundRect(x0, y, cw, ch, 10, H_PANEL);
+      view.drawRoundRect(x0, y, cw, ch, 10, H_LINE);
+      view.fillSmoothRoundRect(x0 + 4, y + 5, 3, ch - 10, 1, tone);
+      view.fillSmoothRoundRect(x0 + cw - 32, y + 4, 22, 16, 6, H_PANEL2);
       view.setTextColor(tone);
     }
     view.setFont(&fonts::Font0);
-    view.setCursor(x0 + cw - 26, y + 6);
+    view.setCursor(x0 + cw - 26, y + 8);
     view.print(homeRowKey(r));
     view.setFont(&fonts::FreeSansBold9pt7b);
     view.setTextColor(sel ? H_BG : H_TEXT);
-    view.setCursor(x0 + 16, y + 3);
+    view.setCursor(x0 + 16, y + 4);
     view.print(homeRowLabel(r));
     if (sel) {
       int cx = x0 + 14 + view.textWidth(homeRowLabel(r)) + 8;
-      view.fillTriangle(cx, y + 6, cx, y + 15, cx + 6, y + 10, H_BG);
+      view.fillTriangle(cx, y + 9, cx, y + 18, cx + 6, y + 13, H_BG);
     }
   }
   view.setFont(&fonts::Font0);
@@ -4448,7 +4232,7 @@ static void drawSavedView() {
     view.setCursor(8, 96); view.print("Del: back");
     return;
   }
-  const int ROWS = 5, RH = 15, Y0 = 21;
+  const int ROWS = 6, RH = 14, Y0 = 20;
   if (savedPageSel >= n) savedPageSel = n - 1;
   if (savedPageSel < savedPageTop) savedPageTop = savedPageSel;
   if (savedPageSel >= savedPageTop + ROWS) savedPageTop = savedPageSel - ROWS + 1;
@@ -4461,16 +4245,19 @@ static void drawSavedView() {
   for (int r = 0; r < shown; r++) {
     int idx = savedPageTop + r, y = Y0 + r * RH;
     bool sel = idx == savedPageSel;
-    if (sel) view.fillSmoothRoundRect(9, y, SCR_W - 18, RH - 1, 6, H_ACCENT);
-    else if (r < shown - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
+    if (sel) {
+      view.fillSmoothRoundRect(9, y, SCR_W - 18, RH - 1, 6, H_PANEL2);
+      view.fillSmoothRoundRect(11, y + 3, 3, RH - 7, 1, H_ACCENT);
+    } else if (r < shown - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
     char nm[32], tag[8];
     strncpy(nm, quickBuf[idx].name, 31); nm[31] = 0;
     strcpy(tag, idx < pins ? "PIN" : (idx < recEnd ? "REC" : "SAV"));
     int tw = view.textWidth(tag);
-    view.setTextColor(sel ? H_BG : H_TEXT);
-    view.setCursor(14, y + 3);
+    view.setTextColor(H_TEXT);
+    view.setCursor(16, y + 3);
     view.print(nm);
-    view.setTextColor(sel ? H_BG : H_CYAN);
+    uint16_t tc = idx < pins ? H_ORANGE : (idx < recEnd ? H_BLUE : H_MINT);
+    view.setTextColor(sel ? H_ACCENT : tc);
     view.setCursor(SCR_W - 14 - tw, y + 3);
     view.print(tag);
   }
@@ -4525,7 +4312,6 @@ static void renderView() {
   else if (page == PAGE_COORD) drawCoordView();
   else if (page == PAGE_HOME) drawHomeView();
   else if (page == PAGE_SAVED) drawSavedView();
-  else if (page == PAGE_LOOP) drawLoopView();
   else drawHelpView();
   view.pushSprite(0, TOP_H);
   lastViewDraw = millis();
@@ -4718,7 +4504,6 @@ static void startRouteTo(double lat, double lon, const char *name, bool sayRerou
   showBusy(sayReroute ? "Rerouting" : "Routing", name);
   if (sayReroute) playRerouteVoice();  // full clip first, then the routing work
   addRecent(lat, lon, name);
-  loopActive = false;
   waypoints.clear();
   Waypoint w = {lat, lon, ""};
   snprintf(w.name, sizeof(w.name), "%s", name);
@@ -4872,7 +4657,7 @@ static void handleKeys() {
             char nm[24]; snprintf(nm, sizeof(nm), "%.5f,%.5f", a, b);
             coordMode = 0;
             if (coordForRoute) { coordForRoute = false; startRouteTo(a, b, nm, false); }
-            else { Waypoint w = {a, b, ""}; snprintf(w.name, 32, "Stop %d", (int)waypoints.size() + 1); waypoints.push_back(w); wptSel = (int)waypoints.size() - 1; loopActive = false; saveWpts(); showToast("Waypoint added"); }
+            else { Waypoint w = {a, b, ""}; snprintf(w.name, 32, "Stop %d", (int)waypoints.size() + 1); waypoints.push_back(w); wptSel = (int)waypoints.size() - 1; saveWpts(); showToast("Waypoint added"); }
           } else showToast("Invalid coordinates");
         }
         dirty = true; return;
@@ -4908,7 +4693,7 @@ static void handleKeys() {
       }
       if (st.tab) { coordMode = 0; dirty = true; return; }
       if (st.del && !repeat && !savedLocs.empty()) { savedLocs.erase(savedLocs.begin() + savedSel); if (savedSel >= (int)savedLocs.size()) savedSel = max(0, (int)savedLocs.size() - 1); saveWpts(); dirty = true; return; }
-      if (st.enter && !repeat && !savedLocs.empty()) { waypoints.push_back(savedLocs[savedSel]); wptSel = (int)waypoints.size() - 1; loopActive = false; saveWpts(); coordMode = 0; showToast("Added saved loc"); dirty = true; return; }
+      if (st.enter && !repeat && !savedLocs.empty()) { waypoints.push_back(savedLocs[savedSel]); wptSel = (int)waypoints.size() - 1; saveWpts(); coordMode = 0; showToast("Added saved loc"); dirty = true; return; }
       for (char ch : st.word) {
         if (ch == ';' && savedSel > 0) savedSel--;
         else if (ch == '.' && savedSel < (int)savedLocs.size() - 1) savedSel++;
@@ -4957,20 +4742,6 @@ static void handleKeys() {
     }
     dirty = true; return;
   }
-  if (page == PAGE_LOOP) {
-    if (st.del) { page = PAGE_HOME; dirty = true; return; }
-    if (st.enter && !repeat) { startLoopTrip(); return; }
-    if (aUp || aLeft) { if (loopSel > 0) loopSel--; }
-    else if (aDown) { if (loopSel < LOOP_N - 1) loopSel++; }
-    else if (aRight && !repeat) { startLoopTrip(); return; }
-    for (char c : st.word) {
-      if (c == ';' || c == ',') { if (loopSel > 0) loopSel--; }
-      else if (c == '.') { if (loopSel < LOOP_N - 1) loopSel++; }
-      else if ((c == 'd' || c == 'D') && !repeat) { startLoopTrip(); return; }
-    }
-    dirty = true;
-    return;
-  }
   if (page == PAGE_SEARCH) {
     if (st.del) {
       int n = strlen(sQuery);
@@ -4996,7 +4767,7 @@ static void handleKeys() {
       if (sCount && pickForWpt) {
         const PlaceRec &pr = sRes[sSel]; Waypoint w = {pr.lat, pr.lon, ""};
         strncpy(w.name, nameOf(pr), 31); w.name[31] = 0;
-        waypoints.push_back(w); wptSel = (int)waypoints.size() - 1; loopActive = false;
+        waypoints.push_back(w); wptSel = (int)waypoints.size() - 1;
         saveWpts(); pickForWpt = false; page = PAGE_COORD; showToast("Landmark added!");
       } else if (sCount && searchRoute) {
         const PlaceRec &pr = sRes[sSel]; char nm[32];
@@ -5023,7 +4794,7 @@ static void handleKeys() {
         const PlaceRec &pr = sRes[sSel];
         Waypoint w = {pr.lat, pr.lon, ""};
         strncpy(w.name, nameOf(pr), 31); w.name[31] = 0;
-        waypoints.push_back(w); wptSel = (int)waypoints.size() - 1; loopActive = false;
+        waypoints.push_back(w); wptSel = (int)waypoints.size() - 1;
         saveWpts(); showToast("Added landmark stop!");
         dirty = true; return;
       }
@@ -5051,7 +4822,6 @@ static void handleKeys() {
       if (c == ';' || c == ',' || c == 'w' || c == 'W' || c == 'a' || c == 'A') { if (homeSel > 0) { homeSel--; moved = true; } }
       else if (c == '.' || c == 's' || c == 'S') { if (homeSel < n - 1) { homeSel++; moved = true; } }
       else if ((c == '/' || c == 'd' || c == 'D') && !repeat) { homeSelect(homeSel); return; }
-      else if ((c == 'l' || c == 'L') && !repeat) { homeSelect(3); return; }
       else if ((c == 'r' || c == 'R') && !repeat && !activeRoute.empty()) {
         page = 0; dirMode = true; dirty = true;
         voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceKick = true;
@@ -5195,10 +4965,11 @@ static void handleKeys() {
         dirMode = false;
         if (page) {
           page = 0; vLevel = max(vLevel - 1, 0);
-          if (isGlobe(vLevel)) clampAtlasCenter();
+          if (isGlobe(vLevel)) { follow = false; clampAtlasCenter(); }
           dirty = true;
         } else {
           setLevel(vLevel - 1);
+          if (isGlobe(vLevel)) follow = false;
         }
         break;
       default:
@@ -5210,7 +4981,7 @@ static void handleKeys() {
             M5Cardputer.Display.setBrightness(BRIGHT[brightIdx]);
             saveSettings();
             break;
-          case 'c': case 'C': trailCnt = 0; trailHead = 0; pinValid = false; activeRoute.clear(); loopActive = false; dirty = true; break;
+          case 'c': case 'C': trailCnt = 0; trailHead = 0; pinValid = false; activeRoute.clear(); dirty = true; break;
           case 't': case 'T':
             trailOn = !trailOn;
             if (!trailOn) { trailCnt = 0; trailHead = 0; }
@@ -5276,7 +5047,6 @@ static void handleKeys() {
           case 'g': case 'G': {
             // Get me home: make Home the only stop, plan the route, start guidance.
             if (!homeValid) { showToast("No home yet: press J twice"); break; }
-            loopActive = false;
             waypoints.clear();
             Waypoint hw = {homeLat, homeLon, ""};
             snprintf(hw.name, sizeof(hw.name), "%s", "Home");
@@ -5485,22 +5255,7 @@ void loop() {
   // Apply a pending travel-mode change after the key presses stop.
   if (modeReplanPending && (int32_t)(millis() - modeReplanDue) >= 0) {
     modeReplanPending = false;
-    if (loopActive) {
-      // A round trip stays a round trip: plan a new loop in the new mode
-      // with the same time. The distance follows the new mode speed.
-      std::vector<RoutePt> oldR = activeRoute;
-      double oldKm = activeRouteKm; bool oldSt = activeRouteIsStreet;
-      int keepSel = loopSel; loopSel = loopActiveSel;
-      startLoopTrip();
-      loopSel = keepSel;
-      if (!loopActive && oldSt && !oldR.empty()) {
-        // New-mode loop failed: keep the old route.
-        activeRoute.swap(oldR); activeRouteKm = oldKm; activeRouteIsStreet = oldSt;
-        loopActive = true; navProgSeg = 0; routeLegEnds.clear();
-        showToast("No loop in this mode: kept old route");
-      }
-      dirty = true;
-    } else if (!waypoints.empty()) {
+    if (!waypoints.empty()) {
       showToast("Rerouting...");
       drawBars();
       showBusy("Rerouting", "Travel mode");
@@ -5690,7 +5445,6 @@ void loop() {
         }
         activeRoute.clear(); activeRouteKm = 0.0; activeRouteIsStreet = false;
         waypoints.clear(); saveWpts(); wptSel = 0;
-        loopActive = false;
         dirMode = false; follow = true;
         voiceEtaNext = -1;
         showToast(t);
