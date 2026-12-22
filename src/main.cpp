@@ -5174,7 +5174,9 @@ static void handleKeys() {
             saveSettings();
             // Different travel modes use different roads/costs. Wait 800 ms
             // for more E presses, then replan once for the final mode.
-            if (!waypoints.empty()) {
+            // Replan only when there is a live route. Saved or leftover
+            // waypoints with no active route must not start a route by themselves.
+            if (!waypoints.empty() && activeRoute.size() >= 2) {
               modeReplanPending = true;
               modeReplanDue = millis() + 800;
             } else {
@@ -5327,7 +5329,7 @@ void loop() {
   // Apply a pending travel-mode change after the key presses stop.
   if (modeReplanPending && (int32_t)(millis() - modeReplanDue) >= 0) {
     modeReplanPending = false;
-    if (!waypoints.empty()) {
+    if (!waypoints.empty() && activeRoute.size() >= 2) {
       showToast("Rerouting...");
       drawBars();
       showBusy("Rerouting", "Travel mode");
