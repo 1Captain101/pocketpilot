@@ -49,6 +49,6 @@
 
   <!-- bottom bar -->
   <rect x="1" y="122" width="238" height="12" rx="6" fill="#101418"/>
-  <text x="4" y="130.4" font-family="DejaVu Sans Mono, monospace" font-size="5.9" fill="#8b8d8b">; . pick   Enter route   Del back</text>
+  <text x="9" y="130.4" font-family="DejaVu Sans Mono, monospace" font-size="5.9" fill="#8b8d8b">; . pick   Enter route   Del back</text>
   <text x="235" y="130.4" text-anchor="end" font-family="DejaVu Sans Mono, monospace" font-size="5.9" font-weight="700" fill="#52dea4">Walk</text>
 </svg>

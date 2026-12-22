@@ -24,15 +24,20 @@ Walk, cycle, or drive with spoken turn-by-turn prompts in your pocket. The scree
 ## A look at O-NAV
 
 <p align="center">
-  <img src="docs/screen-map.svg" alt="O-NAV map screen with a green route" width="49%">
-  <img src="docs/screen-direction.svg" alt="O-NAV direction screen: Take footpath in 50yd" width="49%">
-</p>
-<p align="center">
-  <img src="docs/screen-home.svg" alt="O-NAV home screen: Explore, Near me, Go to" width="49%">
-  <img src="docs/screen-saved.svg" alt="O-NAV Saved and Recent screen with Sync point" width="49%">
+  <img src="docs/screen-collage.png" alt="O-NAV screens: map, turn-by-turn direction, home, and saved places" width="88%">
 </p>
 
 <p align="center"><em>Screen mockups drawn from the real O-NAV layout, labels, and colours. They are illustrations, not photographs of the device.</em></p>
+
+### Meet O-NAV-Sync
+
+<p align="center">
+  <img src="docs/screen-sync.png" alt="O-NAV-Sync home screen: Map tiles, Places for an area, Roads for an area, WiFi setup" width="58%">
+</p>
+
+<p align="center"><em>O-NAV-Sync home screen illustration, drawn from the real layout, not a photograph.</em></p>
+
+O-NAV-Sync is the companion app that downloads map tiles, places, and roads over WiFi to the SD card. Read the [O-NAV-Sync beginner guide](docs/sync-guide.md) for every key and what to expect.
 
 ---
 
