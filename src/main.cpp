@@ -692,29 +692,11 @@ static bool localClockPlus(int addMin, char *out, int outN) {
   return true;
 }
 
-// Speed for ETA: start at the mode's set speed, then move slowly toward the
-// GPS speed when it shows a real difference. A slow start or a stop at lights
-// does not change the answer at once, and the ETA does not jump between fixes.
+// Fixed ETA speed per travel mode. GPS speed readings are noisy at walking
+// and cycling pace, so the ETA uses distance and the mode speed only.
+// (Local road speed limits are not stored in the current road packs.)
 static float etaSpeedKmh() {
-  float base = ukUnits ? ETA_MPH[etaMode] * 1.60934f : ETA_KMH_METRIC[etaMode];  // km/h
-  static int lastMode = -1;
-  static float avg = 0.0f;
-  static uint32_t lastMs = 0;
-  uint32_t now = millis();
-  if (etaMode != lastMode || avg <= 0.0f) { lastMode = etaMode; avg = base; lastMs = now; }
-  if (motion.live()) {
-    float s = motion.speedKmh();
-    if (s >= 1.5f) {
-      float lo = base * 0.35f, hi = base * 2.5f;
-      if (s < lo) s = lo;
-      if (s > hi) s = hi;
-      float dt = (float)(now - lastMs) / 1000.0f;
-      if (dt > 120.0f) dt = 120.0f;
-      if (dt > 0.0f) avg += (s - avg) * (1.0f - expf(-dt / 45.0f));  // about 45 s
-    }
-  }
-  lastMs = now;
-  return avg > 0.0f ? avg : base;
+  return ukUnits ? ETA_MPH[etaMode] * 1.60934f : ETA_KMH_METRIC[etaMode];
 }
 static int etaMinutes(double meters) {
   if (meters < 0) meters = 0;
