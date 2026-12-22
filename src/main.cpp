@@ -117,7 +117,7 @@ static void showBusy(const char *title, const char *sub);
 static int voiceClipCount();
 static const char *voiceDirName();
 static uint8_t *voiceBuf = nullptr;
-static uint32_t voiceBufUntil = 0;
+static size_t voiceBufCap = 0;  // reusable voice buffer, freed before routing
 static int voiceLastKind = -1, voiceLastBucket = -1, voiceLastTurn = -1;
 static bool voiceAlmost = false;
 static uint32_t voiceLastMs = 0;
@@ -842,31 +842,32 @@ static void closestPtOnSeg(double pLat, double pLon, double aLat, double aLon, d
 // stay; small jitter around footway crossings becomes one clean segment.
 static void cleanRoutePts(std::vector<RoutePt> &p) {
   if (p.size() < 3) return;
-  std::vector<RoutePt> q;
-  q.reserve(p.size());
   const double M = 111320.0;
-  for (const RoutePt &pt : p) {
-    while (q.size() >= 2) {
-      const RoutePt &a = q[q.size() - 2], &b = q[q.size() - 1];
+  // Compact in place: no temporary vector, so a reroute does not allocate
+  // and free another full route buffer on a busy heap.
+  size_t w = 0;
+  for (size_t r = 0; r < p.size(); r++) {
+    RoutePt pt = p[r];
+    while (w >= 2) {
+      const RoutePt &a = p[w - 2], &b = p[w - 1];
       double abl = geo::distM(a.lat, a.lon, b.lat, b.lon);
       double bcl = geo::distM(b.lat, b.lon, pt.lat, pt.lon);
       double acl = geo::distM(a.lat, a.lon, pt.lat, pt.lon);
-      if (abl < 0.5 || bcl < 0.5) { q.pop_back(); continue; }
+      if (abl < 0.5 || bcl < 0.5) { w--; continue; }
       // Keep the point before a road-type change, so the path prompt can see
       // where the route leaves a street or a footpath.
       if (b.cls && pt.cls && b.cls != pt.cls) break;
       double cosL = cos(geo::d2r((a.lat + pt.lat) * 0.5));
-      double ax = 0, ay = 0;
       double bx = (b.lon - a.lon) * cosL * M, by = ((double)b.lat - a.lat) * M;
       double cx = (pt.lon - a.lon) * cosL * M, cy = ((double)pt.lat - a.lat) * M;
       double ac = sqrt(cx * cx + cy * cy);
       double cross = ac > 0.001 ? fabs(bx * cy - by * cx) / ac : 0.0;
-      if (cross < 2.0 && fabs(abl + bcl - acl) < 4.0) { q.pop_back(); continue; }
+      if (cross < 2.0 && fabs(abl + bcl - acl) < 4.0) { w--; continue; }
       break;
     }
-    q.push_back(pt);
+    p[w++] = pt;
   }
-  p.swap(q);
+  p.resize(w);
 }
 
 struct EdgeCacheEnt { uint32_t orig; RoadEdge e[16]; };
@@ -876,6 +877,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                         bool indexed, uint32_t nodeBase, uint32_t eBase, uint16_t gridN,
                         double gMinLat, double gMaxLat, double gMinLon, double gMaxLon, double boxPad, bool forwardOnlyTier) {
   if (!f || nCnt == 0 || nCnt > 40000000 || (!indexed && nCnt > 500000)) { routeFailReason = "Bad road header"; return false; }
+  out.clear();
   // Small direct-mapped cache of node edge lists. The same node edges are
   // read in snapping, reverse-build, and both search sides. 32 x 16 edges
   // costs about 4.4 KB of static RAM and saves many SD reads per route.
@@ -1673,7 +1675,9 @@ static bool tryRouteFile(const char *p1, const char *p2, const char *p3, double 
 // Try one chunk with the detailed street file once.
 static bool routeHiChunk(double aLat, double aLon, double bLat, double bLon, std::vector<RoutePt> &sp, double &sm, int depth) {
   (void)depth;
-  std::vector<RoutePt> cp;
+  // Reused buffer: same heap block every reroute, no malloc/free churn.
+  static std::vector<RoutePt> cp;
+  cp.clear();
   double cm = 0;
   if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 8000.0, aLat, aLon, bLat, bLon, cp, cm)) {
     if (!sp.empty() && !cp.empty()) sm += geo::distM(sp.back().lat, sp.back().lon, cp.front().lat, cp.front().lon);
@@ -1714,11 +1718,12 @@ static bool routeChunkedHi(double lat1, double lon1, double lat2, double lon2, s
 static bool routeLoChunk(double aLat, double aLon, double bLat, double bLon, std::vector<RoutePt> &sp, double &sm, int depth) {
   struct LoSeg { double aLat, aLon, bLat, bLon; int depth; };
   static LoSeg stk[16];
+  static std::vector<RoutePt> cp;
   int nStk = 0;
   stk[nStk++] = {aLat, aLon, bLat, bLon, depth};
   while (nStk > 0) {
     LoSeg sg = stk[--nStk];
-    std::vector<RoutePt> cp;
+    cp.clear();
     double cm = 0;
     if (tryRouteFile("/map/roads/roads_lo.bin", "/map/roads_lo.bin", "/map/roads.bin", 100000.0, sg.aLat, sg.aLon, sg.bLat, sg.bLon, cp, cm)) {
       if (!sp.empty() && !cp.empty()) sm += geo::distM(sp.back().lat, sp.back().lon, cp.front().lat, cp.front().lon);
@@ -1778,11 +1783,13 @@ static bool stitchHiEnds(std::vector<RoutePt> &sp, double &sm, double lat1, doub
   if (p1 >= 1 && p1 + 1 < sp.size()) {
     double d = geo::distM(lat1, lon1, sp[p1].lat, sp[p1].lon);
     if (d > 150.0 && d <= 6000.0) {
-      std::vector<RoutePt> hp;
+      static std::vector<RoutePt> hp;
+      static std::vector<RoutePt> ns;
+      hp.clear();
       double hm = 0;
       if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 6000.0, lat1, lon1, sp[p1].lat, sp[p1].lon, hp, hm) && hp.size() >= 2 &&
           geo::distM(hp.back().lat, hp.back().lon, sp[p1].lat, sp[p1].lon) <= 200.0) {
-        std::vector<RoutePt> ns;
+        ns.clear();
         ns.reserve(hp.size() + sp.size() - p1);
         for (const auto &p : hp) ns.push_back(p);
         for (size_t i = p1 + 1; i < sp.size(); i++) ns.push_back(sp[i]);
@@ -1801,11 +1808,13 @@ static bool stitchHiEnds(std::vector<RoutePt> &sp, double &sm, double lat1, doub
   if (p2 + 1 < sp.size() && p2 >= 1) {
     double d = geo::distM(sp[p2].lat, sp[p2].lon, lat2, lon2);
     if (d > 150.0 && d <= 6000.0) {
-      std::vector<RoutePt> hp;
+      static std::vector<RoutePt> hp;
+      static std::vector<RoutePt> ns;
+      hp.clear();
       double hm = 0;
       if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 6000.0, sp[p2].lat, sp[p2].lon, lat2, lon2, hp, hm) && hp.size() >= 2 &&
           geo::distM(hp.back().lat, hp.back().lon, lat2, lon2) <= 200.0) {
-        std::vector<RoutePt> ns;
+        ns.clear();
         ns.reserve(p2 + 1 + hp.size());
         for (size_t i = 0; i <= p2; i++) ns.push_back(sp[i]);
         for (size_t i = 1; i < hp.size(); i++) ns.push_back(hp[i]);
@@ -1876,13 +1885,15 @@ static bool tryRouteFile(const char *p1, const char *p2, const char *p3, double 
 static bool routeXlChunk(double aLat, double aLon, double bLat, double bLon, std::vector<RoutePt> &sp, double &sm) {
   struct XlSeg { double aLat, aLon, bLat, bLon; int depth; };
   static XlSeg stk[16];
-  std::vector<RoutePt> acc;
+  static std::vector<RoutePt> acc;
+  static std::vector<RoutePt> cp;
+  acc.clear();
   double accM = 0;
   int nStk = 0;
   stk[nStk++] = {aLat, aLon, bLat, bLon, 0};
   while (nStk > 0) {
     XlSeg sg = stk[--nStk];
-    std::vector<RoutePt> cp;
+    cp.clear();
     double cm = 0;
     double sLat = sg.aLat, sLon = sg.aLon;
     if (!acc.empty() && geo::distM(acc.back().lat, acc.back().lon, sLat, sLon) <= 6000.0) {
@@ -1928,7 +1939,8 @@ static bool routeChunkedXl(double lat1, double lon1, double lat2, double lon2, s
       // tier has motorways and A-roads only; lo adds the other main roads
       // and bridges. Use local vectors so a failed fallback keeps the
       // pieces already routed once it is cleared here.
-      std::vector<RoutePt> lp;
+      static std::vector<RoutePt> lp;
+      lp.clear();
       double lm = 0;
       if (!routeChunkedLo(plat, plon, tlat, tlon, lp, lm) || lp.empty()) {
         sp.clear();
@@ -1946,7 +1958,7 @@ static bool routeChunkedXl(double lat1, double lon1, double lat2, double lon2, s
 }
 
 static void releaseVoiceBuf() {
-  if (voiceBuf && !M5Cardputer.Speaker.isPlaying()) { free(voiceBuf); voiceBuf = nullptr; }
+  if (voiceBuf && !M5Cardputer.Speaker.isPlaying()) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
 }
 
 static void calcRoute() {
@@ -1966,8 +1978,10 @@ static void calcRoute() {
 
   activeRoute.push_back({(float)cLat, (float)cLon, 0});
   bool allSt = true;
+  // One route buffer for every leg and reroute; its capacity is kept.
+  static std::vector<RoutePt> sp;
   for (const auto &w : waypoints) {
-    std::vector<RoutePt> sp; double sm = 0.0;
+    sp.clear(); double sm = 0.0;
     // 1. Short leg (<= 5 km): detailed local streets (roads_hi.bin).
     // 2. Long leg (<= 20 km): detailed streets in <= 3 km chunks.
     // 3. Fallback: major roads (roads_lo.bin) in <= 4 km chunks up to 120 km,
@@ -2032,7 +2046,12 @@ static void calcRoute() {
 // Re-plan the rest of the route from the current position. Keep the old
 // street route if the new plan fails (never downgrade to a straight line).
 static bool replanRest() {
-  std::vector<RoutePt> oldR = activeRoute;
+  // Swap the old route into a spare buffer instead of copying it. Both
+  // buffers are kept and reused, so a reroute does not allocate and free a
+  // new route block each time (less heap fragmentation on long trips).
+  static std::vector<RoutePt> routeBackup;
+  routeBackup.clear();
+  routeBackup.swap(activeRoute);
   double oldKm = activeRouteKm;
   bool oldSt = activeRouteIsStreet;
   // Drop stop waypoints already passed, so a reroute does not send the
@@ -2047,7 +2066,7 @@ static bool replanRest() {
   }
   calcRoute();
   if (oldSt && !activeRouteIsStreet) {
-    activeRoute.swap(oldR);
+    activeRoute.swap(routeBackup);
     activeRouteKm = oldKm;
     activeRouteIsStreet = oldSt;
     return false;
@@ -3561,7 +3580,9 @@ static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, 
   voiceErr[0] = 0;
   if (!voiceOn || !sdOk) return false;
   if (M5Cardputer.Speaker.isPlaying()) return false;
-  if (voiceBuf) { free(voiceBuf); voiceBuf = nullptr; }
+  // Keep the buffer between prompts and reuse it when it is big enough.
+  // It is freed before routing (releaseVoiceBuf / playRerouteVoice), so the
+  // router still gets that memory, but prompts no longer fragment the heap.
   const char *names[4] = {c1, c2, c3, c4};
   // Up to 4 clips. Pack clips use one open file for the whole prompt.
   bool fromPack[4] = {false, false, false, false};
@@ -3640,7 +3661,14 @@ static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, 
     return false;
   }
   size_t gap = (size_t)(rate / 7);
-  uint8_t *buf = (uint8_t *)malloc(total);
+  uint8_t *buf = nullptr;
+  if (voiceBuf && voiceBufCap >= total) {
+    buf = voiceBuf;
+  } else {
+    if (voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
+    buf = (uint8_t *)malloc(total);
+    if (buf) voiceBufCap = total;
+  }
   if (!buf && f1) {
     // Not enough free RAM for the full prompt: play a complete shorter phrase
     // (then, if needed, just the final action), never half a sentence.
@@ -3671,13 +3699,13 @@ static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, 
   closePack();
   if (readFail) {
     free(buf);
+    if (buf == voiceBuf) { voiceBuf = nullptr; voiceBufCap = 0; }
     snprintf(voiceErr, sizeof(voiceErr), "Read fail %s.pcm", names[0]);
     return false;
   }
   if (err == 2) snprintf(voiceErr, sizeof(voiceErr), "Open fail %s.pcm", names[errIdx]);
   else if (err == 3) snprintf(voiceErr, sizeof(voiceErr), "Bad size %s.pcm", names[errIdx]);
   voiceBuf = buf;
-  voiceBufUntil = millis() + (uint32_t)(len * 1000 / rate) + 500;
   M5Cardputer.Speaker.setVolume(VOL_LEVELS[volIdx]);
   if (!M5Cardputer.Speaker.playRaw(buf, len, rate, false, 1, -1, true)) {
     snprintf(voiceErr, sizeof(voiceErr), "Speaker failed (heap %luK)", (unsigned long)(ESP.getFreeHeap() / 1024));
@@ -4644,7 +4672,7 @@ static void playRerouteVoice() {
   t0 = millis();
   while (M5Cardputer.Speaker.isPlaying() && millis() - t0 < 2500) { gnss.poll(); delay(10); }
   delay(70);
-  if (!M5Cardputer.Speaker.isPlaying() && voiceBuf) { free(voiceBuf); voiceBuf = nullptr; }
+  if (!M5Cardputer.Speaker.isPlaying() && voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
 }
 
 // Instant feedback before a blocking job (routing reads the SD card for a
@@ -5302,7 +5330,7 @@ static void handleKeys() {
             break;
           case 'v': case 'V':
             voiceOn = !voiceOn;
-            if (!voiceOn) { M5Cardputer.Speaker.stop(); if (voiceBuf) { free(voiceBuf); voiceBuf = nullptr; } }
+            if (!voiceOn) { M5Cardputer.Speaker.stop(); if (voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; } }
             if (voiceOn && !voiceHaveClips()) showToast("No voice: /map/voice.pak");
             else if (voiceOn) {
               voiceLastKind = -1; voiceLastTurn = -1;
@@ -5397,7 +5425,9 @@ static void splash(const char *msg) {
 
 void setup() {
   auto cfg = M5.config();
+#if !defined(BOARD_ID)
   cfg.fallback_board = m5::board_t::board_M5CardputerADV;  // ADV speaker codec (ES8311) if detection is unsure
+#endif
   M5Cardputer.begin(cfg, true);
 
   M5Cardputer.Display.setRotation(1);
@@ -5471,7 +5501,8 @@ void loop() {
   uint32_t now = millis();
   motion.update(now, gnss.fix);
   handleKeys();
-  if (voiceBuf && (int32_t)(now - voiceBufUntil) > 0) { free(voiceBuf); voiceBuf = nullptr; }
+  // The voice buffer stays allocated between prompts (see voicePlay); it is
+  // freed before routing or when voice is turned off.
   // Apply a pending travel-mode change after the key presses stop.
   if (modeReplanPending && (int32_t)(millis() - modeReplanDue) >= 0) {
     modeReplanPending = false;
