@@ -4525,11 +4525,15 @@ static void showBusy(const char *title, const char *sub) {
 }
 
 static void startRouteTo(double lat, double lon, const char *name, bool sayReroute) {
+  (void)sayReroute;  // a new destination is "Routing"; only a live route is "Rerouting"
+  // Rerouting means replacing a route that is already active. A fresh
+  // destination, or one chosen after arrival, is just Routing.
+  bool reroute = activeRoute.size() >= 2;
   mapCard = 0;
-  showToast(sayReroute ? "Rerouting..." : "Routing...");
+  showToast(reroute ? "Rerouting..." : "Routing...");
   drawBars();
-  showBusy(sayReroute ? "Rerouting" : "Routing", name);
-  if (sayReroute) playRerouteVoice();  // full clip first, then the routing work
+  showBusy(reroute ? "Rerouting" : "Routing", name);
+  if (reroute) playRerouteVoice();  // full clip first, then the routing work
   addRecent(lat, lon, name);
   waypoints.clear();
   Waypoint w = {lat, lon, ""};
@@ -5105,9 +5109,10 @@ static void handleKeys() {
             Waypoint hw = {homeLat, homeLon, ""};
             snprintf(hw.name, sizeof(hw.name), "%s", "Home");
             waypoints.push_back(hw); wptSel = 0; saveWpts();
-            showToast("Routing home..."); drawBars();
-            showBusy("Rerouting", "Home");
-            playRerouteVoice();  // full clip first, then the routing work
+            bool reroute = activeRoute.size() >= 2;
+            showToast(reroute ? "Rerouting home..." : "Routing home..."); drawBars();
+            showBusy(reroute ? "Rerouting" : "Routing", "Home");
+            if (reroute) playRerouteVoice();  // full clip first, then the routing work
             resetTrip();
             calcRoute(); setReplanFromLen();
             vLat = homeLat; vLon = homeLon;
