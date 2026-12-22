@@ -17,3 +17,4 @@ tools/refine_grid
 
 tools/voice_models/
 tools/voice_venv/
+tools/voice_cache/
