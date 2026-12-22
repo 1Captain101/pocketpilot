@@ -3475,7 +3475,7 @@ static void drawTurnIcon(int cx, int cy, int kind, uint16_t col) {
 // Scan the voice folders once and match clip names without care for upper/lower case.
 // This also finds clips if they sit in /map/voice/O-NAV-voice/ by mistake.
 static const int VOICE_MAX = 200;
-static const int VOICE_PACK_MAX = 160;  // voice.pak has 152 clips today
+static const int VOICE_PACK_MAX = 192;  // voice.pak has 158 clips today; room for ~34 more
 // Loose .pcm folder fallback only: allocated when no voice.pak exists, so
 // the 11 KB array is not kept in RAM for the normal pack path.
 static char (*voicePaths)[56] = nullptr;
@@ -5733,6 +5733,7 @@ void loop() {
   if (navDue && !waypoints.empty() && motion.live() && !activeRoute.empty()) {
     double offM = distToRouteM(motion.lat(), motion.lon());
     static uint32_t offSinceMs = 0, lastReplanMs = 0;
+    static bool offWarned = false;
     // Wider off-route limit for noisy city GPS, and no checks just after a
     // new plan (the start position may be from before the slow calculation).
     double limitM = etaMode == 0 ? 55.0 : (etaMode == 1 ? 60.0 : 50.0);
@@ -5747,11 +5748,11 @@ void loop() {
         offSinceMs = now;
         // Warn once that the route was left, before the reroute runs.
         if (voiceOn && voiceHasClip("a_offroute") && !M5Cardputer.Speaker.isPlaying()) {
-          if (voicePlay("a_offroute", nullptr)) voiceLastMs = now;
+          if (voicePlay("a_offroute", nullptr)) { voiceLastMs = now; offWarned = true; }
         }
       }
       if (now - offSinceMs > 5000 && now - lastReplanMs > 15000) {
-        offSinceMs = 0;
+        offSinceMs = 0; offWarned = false;
         bool wasStreet = activeRouteIsStreet;
         showToast("Rerouting...");
         drawBars();
@@ -5768,6 +5769,12 @@ void loop() {
         dirty = true;
       }
     } else {
+      if (offWarned) {
+        offWarned = false;
+        if (voiceOn && voiceHasClip("a_back") && !M5Cardputer.Speaker.isPlaying()) {
+          if (voicePlay("a_back", nullptr)) voiceLastMs = now;
+        }
+      }
       offSinceMs = 0;
       // On route: re-plan the rest as you get nearer (at 20, 10 and 5 km).
       // The 5 km plan uses the detailed street file (roads_hi) for the end.

@@ -37,6 +37,7 @@ NEW_CLIPS = {
     "c_fork_l": "Keep left at the fork.",
     "c_fork_r": "Keep right at the fork.",
     "c_cross": "Cross the road.",
+    "a_back": "Back on route.",
 }
 
 
