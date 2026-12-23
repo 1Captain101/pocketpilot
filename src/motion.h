@@ -32,6 +32,12 @@ class MotionFusion {
   // True once after a pocket double-tap (two sharp Z-axis jerks).
   bool takeTap();
 
+  // Route simulator (key I). A fake pose that replaces GPS and IMU output
+  // while it is on, so guidance and voice can be tested indoors.
+  void simSet(double lat, double lon, float speedKmh, float headingDeg);
+  void simStop() { simOn_ = false; poseValid_ = false; gpsFresh_ = false; drActive_ = false; headingValid_ = false; }
+  bool simActive() const { return simOn_; }
+
  private:
   bool imuOk_ = false;
   bool poseValid_ = false;
@@ -79,4 +85,8 @@ class MotionFusion {
   uint32_t firstJerkMs_ = 0;
   uint32_t lastImpulseMs_ = 0;
   uint32_t tapCooldownUntil_ = 0;
+  // Route simulator: fake pose used instead of GPS/IMU while simOn_ is true.
+  bool simOn_ = false;
+  double simLat_ = 0, simLon_ = 0;
+  float simSpeedKmh_ = 0, simHeadingDeg_ = 0;
 };

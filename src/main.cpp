@@ -60,6 +60,7 @@ static inline int32_t atlasLatRange(int lv) { return atlasLonRange(lv) / 2; }
 static double vLat = 20.0, vLon = 0.0;
 static int vLevel = 0;
 static bool follow = true;
+static bool mapPanned = false;  // user panned the map since the route was planned
 static MotionFusion motion;  // GPS + IMU fusion (heading, speed, short dead reckoning)
 static int8_t destSide = 0;  // destination side of final road: -1 left, +1 right, 0 none/ahead
 static bool dirMode = false;
@@ -102,6 +103,7 @@ static const char *NIGHT_NAMES[] = {"Day", "Night", "Auto"};
 static bool darkNow = false;
 static bool voiceOn = true;  // voice prompts from /map/voice/ (works in map and R mode)
 static bool voiceKick = false;  // speak the first instruction right after a route is planned
+static bool voiceHeadDone = false;  // "Head north." said once at the route start
 // ETA mode: 0 walk, 1 cycle, 2 drive (key E)
 static int etaMode = 0;
 static int activeRouteMode = -1;  // travel mode that built activeRoute (-1 unknown)
@@ -113,16 +115,26 @@ static const uint8_t VOL_LEVELS[] = {100, 150, 200, 230, 255};
 static const char *VOL_NAMES[] = {"Min", "Low", "Mid", "High", "Max"};
 static const char *ETA_NAMES[] = {"Walk", "Cycle", "Drive"};
 static bool voiceHaveClips();
-static void playRerouteVoice();
+static void playRerouteVoice(const char *clip = nullptr);
 static void showBusy(const char *title, const char *sub);
 static int voiceClipCount();
 static const char *voiceDirName();
 static uint8_t *voiceBuf = nullptr;
 static size_t voiceBufCap = 0;  // reusable voice buffer, freed before routing
+static char voiceNextClip[24] = "";  // "for X" clip to say after the straight clip
+static int voiceNextKind = 0;  // 0 = plain straight only, 1 = any continuation
+static uint32_t voiceNextMs = 0;
 static int voiceLastKind = -1, voiceLastBucket = -1, voiceLastTurn = -1;
+static int voiceStage = 0;  // prompts said for the current turn: 0 none, 1 intro, 2 advance, 3 at the turn, 4 close prompt
+static int voiceAnnouncedTurn = -1;  // next turn already named in a "then ..." prompt
+static int navBeepPending = 0;  // turn passed; beep as soon as the speaker is free
+static uint32_t navBeepDoneMs = 0;  // when the turn-passed beep played
 static bool voiceAlmost = false;
 static uint32_t voiceLastMs = 0;
-static int voiceEtaNext = -1;  // next minute mark for the spoken ETA; 0 = say now, -1 = done
+static char voiceLastSig[96] = "";  // last spoken clip set, to stop repeats
+static uint32_t voiceLastSigMs = 0;
+static bool voiceForceDup = false;  // tap / R: repeat even if just said
+static int voiceEtaNext = -1;  // spoken ETA stage: 0 = "Estimated arrival time", 1 = the time, -1 = done
 static bool voiceEtaForce = false;  // tap-to-repeat: allow ETA next to a turn
 static char voiceErr[40] = "";
 static bool screenOff = false;
@@ -238,6 +250,10 @@ static void toDisp(double lat, double lon, int z, double &dl, double &dn) {
 }
 
 static bool havePos(double &lat, double &lon) {
+  // In the route simulator, the map camera (vLat/vLon) is the fake pose.
+  // Use it first so the marker, route trim and instructions can never fall
+  // back to the real GPS position while the sim is running.
+  if (motion.simActive()) { lat = vLat; lon = vLon; return true; }
   if (motion.poseValid()) { lat = motion.lat(); lon = motion.lon(); return true; }
   if (gnss.fix.valid) { lat = gnss.fix.lat; lon = gnss.fix.lon; return true; }
   if (haveLast) { lat = lastLat; lon = lastLon; return true; }
@@ -348,6 +364,15 @@ static double tripDistM = 0.0, tripLastLat = 0.0, tripLastLon = 0.0;
 static uint32_t tripMoveMs = 0, tripLastFixMs = 0;
 static void resetTrip() { tripDistM = 0.0; tripMoveMs = 0; tripLastFixMs = 0; }
 static bool activeRouteIsStreet = false;
+// Route simulator (key I): a fake position that moves along activeRoute so
+// voice prompts and guidance can be tested indoors, with no GPS fix.
+static bool simOn = false;
+static bool locMoved = false;  // "Start here": fake location for every feature
+static size_t simSeg = 0;       // segment activeRoute[simSeg]..[simSeg+1]
+static double simSegM = 0.0;    // metres into that segment
+static uint32_t simLastMs = 0;
+static uint32_t routeGen = 0;   // bumped by calcRoute()
+static uint32_t simGen = 0;     // routeGen the sim position belongs to
 static int navProgSeg = 0;  // last matched route segment (moves forward only)
 static std::vector<uint32_t> routeLegEnds;  // activeRoute index of each stop
 static double replanNextM = 0.0;  // re-plan remaining route when closer (20/10/5 km)
@@ -570,7 +595,7 @@ static void saveSyncPoint() {
 }
 
 static void addTrail() {
-  if (!trailOn) return;
+  if (!trailOn || simOn || locMoved) return;  // never mix a fake position into the trail
   if (!motion.live()) return;
   uint32_t now = millis();
   if (now - lastTrailMs < 2000) return;
@@ -809,7 +834,11 @@ static inline bool edgeAllowed(uint16_t flags, int mode) {
     return true;
   }
   if (cls == 1) return false;                       // motorway/trunk: not for walk or bike
-  return true;                                      // walk and cycle
+  if (mode == 1) {                                  // cycle: one-way rules apply
+    if (flags & 0x100) return false;                // one-way, wrong way
+    return true;                                    // paths, pedestrian streets, bike gaps
+  }
+  return true;                                      // walk: one-way does not matter
 }
 static inline float edgeCostM(uint16_t flags, uint16_t distM, int mode) {
   float c = (float)distM;
@@ -861,6 +890,8 @@ static void cleanRoutePts(std::vector<RoutePt> &p) {
       // Keep the point before a road-type change, so the path prompt can see
       // where the route leaves a street or a footpath.
       if (b.cls && pt.cls && b.cls != pt.cls) break;
+      // Keep junction nodes: a turn is measured at the junction node.
+      if (b.xing) break;
       double cosL = cos(geo::d2r((a.lat + pt.lat) * 0.5));
       double bx = (b.lon - a.lon) * cosL * M, by = ((double)b.lat - a.lat) * M;
       double cx = (pt.lon - a.lon) * cosL * M, cy = ((double)pt.lat - a.lat) * M;
@@ -874,19 +905,93 @@ static void cleanRoutePts(std::vector<RoutePt> &p) {
   p.resize(w);
 }
 
-struct EdgeCacheEnt { uint32_t orig; RoadEdge e[16]; };
-static const int EDGE_CACHE_N = 32;
+// Edge lists are read from SD in 512-byte blocks (64 edges). Neighbouring
+// nodes share a block, and sequential scans (snapping, reverse-table build)
+// and nearby A* nodes then cost far fewer SD reads. 16 blocks = 8 KB.
+static const int EDGE_BLK_EDGES = 64;
+static const int EDGE_CACHE_BLOCKS = 16;
+struct EdgeCacheBlk { uint32_t blk; RoadEdge e[EDGE_BLK_EDGES]; };
+
+// Search node budget for one A* run. The node arrays cost 36 B per node at
+// worst and 48 KB of heap stays free for route vectors and audio, so a small
+// heap gets a smaller search.
+static int routeNodeBudget() {
+  int maxLoc = 3000;
+  uint32_t freeH = ESP.getFreeHeap();
+  while (maxLoc > 300 && (uint32_t)maxLoc * 36u + 48000u > freeH) maxLoc = (maxLoc * 3) / 5;
+  return maxLoc;
+}
+
+// A box with more than this many times the node budget is 'too dense'. Loading
+// it keeps only the nodes closest to the straight line, and a short city leg
+// still routes fine that way (host check: 0.8 km leg, 10.7k box nodes thinned
+// to a 650-node budget gives the 0.97 km park route). Only boxes far over the
+// budget are cut in smaller pieces first. 10 was too strict for busy London
+// streets and made short legs fall back to main roads.
+static const uint32_t DENSE_BOX_LIMIT = 20;
+
+// Count the nodes in the search box straight from the RD03 grid index. A few
+// small reads, no per-node work, so we can spot a too-dense box before loading
+// it. Returns 0 when the file has no index or the box is outside it.
+static uint32_t rd03BoxCount(File &f, uint32_t nCnt, uint16_t gridN,
+                             double gMinLat, double gMaxLat, double gMinLon, double gMaxLon,
+                             double lat1, double lon1, double lat2, double lon2, double pad) {
+  if (gridN == 0 || gridN > 1024 || !f) return 0;
+  double cosMid = cos(geo::d2r((lat1 + lat2) * 0.5));
+  double halfD = geo::distM(lat1, lon1, lat2, lon2) * 0.5 + pad;
+  double dLat = halfD / 111320.0;
+  double dLon = halfD / (111320.0 * fmax(0.05, cosMid));
+  double la0 = fmax(gMinLat, fmin(lat1, lat2) - dLat), la1 = fmin(gMaxLat, fmax(lat1, lat2) + dLat);
+  double lo0 = fmax(gMinLon, fmin(lon1, lon2) - dLon), lo1 = fmin(gMaxLon, fmax(lon1, lon2) + dLon);
+  double laSpan = gMaxLat - gMinLat, loSpan = gMaxLon - gMinLon;
+  if (la0 > la1 || lo0 > lo1 || laSpan <= 0 || loSpan <= 0) return 0;
+  int gx0 = (int)floor((lo0 - gMinLon) / loSpan * gridN);
+  int gx1 = (int)floor((lo1 - gMinLon) / loSpan * gridN);
+  int gy0 = (int)floor((la0 - gMinLat) / laSpan * gridN);
+  int gy1 = (int)floor((la1 - gMinLat) / laSpan * gridN);
+  if (gx0 < 0) gx0 = 0;
+  if (gy0 < 0) gy0 = 0;
+  if (gx1 >= gridN) gx1 = gridN - 1;
+  if (gy1 >= gridN) gy1 = gridN - 1;
+  int need = gx1 - gx0 + 2;
+  if (need < 2 || need > 1025) return 0;
+  static uint32_t row[1026];
+  // Count the part of each grid cell that is inside the box, not the whole
+  // cell. Country packs use a coarse grid (2 km cells), so a small box can
+  // touch cells far outside it; counting whole cells there made normal short
+  // legs look 'too dense' and pushed them to the main-road fallback.
+  double cellLa = laSpan / gridN, cellLo = loSpan / gridN;
+  double total = 0.0;
+  for (int gy = gy0; gy <= gy1; gy++) {
+    uint32_t roff = 32 + (uint32_t)(gy * gridN + gx0) * 4;
+    if (!f.seek(roff) || f.read((uint8_t *)row, need * 4) != need * 4) break;
+    double cy0 = gMinLat + gy * cellLa, cy1 = cy0 + cellLa;
+    double oy = fmin(la1, cy1) - fmax(la0, cy0);
+    if (oy <= 0.0) continue;
+    double fy = oy / cellLa;
+    for (int gx = gx0; gx <= gx1; gx++) {
+      uint32_t a = row[gx - gx0], b = row[gx - gx0 + 1];
+      if (b > nCnt) b = nCnt;
+      if (b <= a) continue;
+      double cx0 = gMinLon + gx * cellLo, cx1 = cx0 + cellLo;
+      double ox = fmin(lo1, cx1) - fmax(lo0, cx0);
+      if (ox <= 0.0) continue;
+      total += (double)(b - a) * fy * (ox / cellLo);
+    }
+  }
+  if (total >= 4000000000.0) return 4000000000u;
+  return (uint32_t)(total + 0.5);
+}
 
 static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &out, double &outM, double snapMargin,
                         bool indexed, uint32_t nodeBase, uint32_t eBase, uint16_t gridN,
-                        double gMinLat, double gMaxLat, double gMinLon, double gMaxLon, double boxPad, bool forwardOnlyTier) {
+                        double gMinLat, double gMaxLat, double gMinLon, double gMaxLon, double boxPad, bool forwardOnlyTier,
+                        bool *outThinned = nullptr) {
   if (!f || nCnt == 0 || nCnt > 40000000 || (!indexed && nCnt > 500000)) { routeFailReason = "Bad road header"; return false; }
   out.clear();
-  // Small direct-mapped cache of node edge lists. The same node edges are
-  // read in snapping, reverse-build, and both search sides. 32 x 16 edges
-  // costs about 4.4 KB of static RAM and saves many SD reads per route.
-  static EdgeCacheEnt g_ecache[EDGE_CACHE_N];
-  for (int i = 0; i < EDGE_CACHE_N; i++) g_ecache[i].orig = 0xFFFFFFFFu;
+  if (outThinned) *outThinned = false;
+  static EdgeCacheBlk g_eblk[EDGE_CACHE_BLOCKS];
+  for (int i = 0; i < EDGE_CACHE_BLOCKS; i++) g_eblk[i].blk = 0xFFFFFFFFu;
   // Keep the route work out of the stack. These buffers live in .bss.
   static uint32_t g_rowBuf[513];
   static uint16_t g_pathBuf[2048];  // 30 km coarse piece can pass many nodes
@@ -895,18 +1000,13 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
   // Road class of the edge into each search node (forward half, then backward
   // half for drive). Used for per-road-class car ETA speed. 2 x 3000 bytes.
   static uint8_t g_cls[6002];
-  // No PSRAM: bidirectional search needs two frontiers. Walk/Cycle use both
-  // directions of every allowed edge (one-way is ignored), so they need NO
-  // reverse table. Drive needs a reverse table for one-way roads.
+  // Walk ignores one-way bits, so its forward graph has both directions and it
+  // needs NO reverse table. Cycle and Drive follow one-way roads, so they need
+  // a reverse table for the backward search.
   // Heuristics are computed on the fly, so there are no per-node h arrays.
   // locG is reused as the node-selection score while loading nodes.
-  int maxLoc = 3000;
-  // Leave heap headroom for route vectors and audio. If RAM is low, start
-  // with a smaller search so malloc never fails at a bad moment.
-  // The node arrays are 36 B per node at worst (down from 38 B), and they are
-  // sized to the real node count after loading, so sparse boxes use less.
-  uint32_t freeH = ESP.getFreeHeap();
-  while (maxLoc > 300 && (uint32_t)maxLoc * 36u + 48000u > freeH) maxLoc = (maxLoc * 3) / 5;
+  int maxLoc = routeNodeBudget();
+  bool thinned = false;  // the box held more nodes than the search can keep
   LocalNode *locNodes = nullptr;
   int16_t *locParent = nullptr, *locParentB = nullptr;
   int16_t *locHeap = nullptr, *locHeapB = nullptr, *locHeapPos = nullptr, *locHeapPosB = nullptr;
@@ -980,6 +1080,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
     float score = (float)(sqrt(ex * ex + ey * ey) * M_PER_DEG);
     if (nd.pad != 0 && !(nd.pad & modeNodeBit())) return;
     uint16_t sc = score >= 65534.0f ? 65534 : (uint16_t)lroundf(score);
+    if (locCnt >= maxLoc) thinned = true;
     if (locCnt < maxLoc) {
       int pos = locCnt;
       locNodes[pos] = {nd.lat, nd.lon, origIdx, nd.edgeOff, nd.edgeCnt, nd.pad};
@@ -1069,8 +1170,8 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
   locGB = (uint16_t *)malloc(sizeof(uint16_t) * nLoc);
   locHeapB = (int16_t *)malloc(sizeof(int16_t) * (nLoc + 1));
   locHeapPosB = (int16_t *)malloc(sizeof(int16_t) * nLoc);
-  if (etaMode == 2) revOff = (uint32_t *)malloc(sizeof(uint32_t) * (nLoc + 1));
-  if (!locParent || !locParentB || !locGB || !locHeapB || !locHeapPosB || (etaMode == 2 && !revOff)) {
+  if (etaMode >= 1) revOff = (uint32_t *)malloc(sizeof(uint32_t) * (nLoc + 1));
+  if (!locParent || !locParentB || !locGB || !locHeapB || !locHeapPosB || (etaMode >= 1 && !revOff)) {
     routeFailReason = "Low RAM";
     free(locNodes); free(locG); free(locHeap); free(locHeapPos);
     free(locParent); free(locParentB); free(locGB); free(locHeapB); free(locHeapPosB); free(revOff);
@@ -1086,23 +1187,35 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
     }
     return -1;
   };
-  // Read one chunk of a node's edges. Nodes with 16 edges or fewer stay in
-  // the cache, so later passes reuse them without another SD card read.
+  // Read edges through the 512-byte block cache. A miss reads a whole block
+  // (64 edges) from SD, which costs about the same as one small read.
+  auto readEdges = [&](uint32_t edgeIdx, RoadEdge *dst, uint16_t n) -> bool {
+    uint16_t done = 0;
+    while (done < n) {
+      uint32_t at = edgeIdx + done;
+      uint32_t blk = at / EDGE_BLK_EDGES;
+      uint32_t inBlk = at % EDGE_BLK_EDGES;
+      uint32_t take = (uint32_t)(n - done);
+      if (take > (uint32_t)EDGE_BLK_EDGES - inBlk) take = (uint32_t)EDGE_BLK_EDGES - inBlk;
+      int slot = (int)(((blk * 2654435761u) >> 28) & (EDGE_CACHE_BLOCKS - 1));
+      EdgeCacheBlk &cb = g_eblk[slot];
+      if (cb.blk != blk) {
+        if (!f.seek(eBase + blk * (EDGE_BLK_EDGES * ESZ))) { cb.blk = 0xFFFFFFFFu; return false; }
+        int got = f.read((uint8_t *)cb.e, EDGE_BLK_EDGES * sizeof(RoadEdge));
+        if (got < (int)((inBlk + take) * sizeof(RoadEdge))) { cb.blk = 0xFFFFFFFFu; return false; }
+        cb.blk = blk;
+      }
+      memcpy(dst + done, cb.e + inBlk, take * sizeof(RoadEdge));
+      done += (uint16_t)take;
+    }
+    return true;
+  };
+  // Read one chunk (up to 16 edges) of a node's edge list.
   auto loadChunk = [&](int u, uint16_t done, RoadEdge *dst) -> uint16_t {
     uint16_t edgeCnt = locNodes[u].edgeCnt;
     if (done >= edgeCnt) return 0;
     uint16_t want = min((uint16_t)16, (uint16_t)(edgeCnt - done));
-    if (done == 0 && edgeCnt <= 16) {
-      uint32_t orig = locNodes[u].origIdx;
-      int slot = (int)((orig * 2654435761u) >> 27) & (EDGE_CACHE_N - 1);
-      EdgeCacheEnt &ce = g_ecache[slot];
-      if (ce.orig == orig) { memcpy(dst, ce.e, want * sizeof(RoadEdge)); return want; }
-      if (!f.seek(eBase + locNodes[u].edgeOff * ESZ) || f.read((uint8_t *)ce.e, want * ESZ) != (int)(want * ESZ)) { ce.orig = 0xFFFFFFFFu; return 0; }
-      ce.orig = orig;
-      memcpy(dst, ce.e, want * sizeof(RoadEdge));
-      return want;
-    }
-    if (!f.seek(eBase + (locNodes[u].edgeOff + done) * ESZ) || f.read((uint8_t *)dst, want * ESZ) != (int)(want * ESZ)) return 0;
+    if (!readEdges(locNodes[u].edgeOff + done, dst, want)) return 0;
     return want;
   };
 
@@ -1190,10 +1303,10 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       outM = best1 + best2 + geo::distM(sLat, sLon, gLat, gLon);
       ok = true;
     } else {
-      // Drive only: build reverse adjacency for backward search. Only allowed
-      // forward edges are added, so Drive cannot go the wrong way on a
-      // one-way road in reverse. Walk/Cycle ignore one-way bits and their
-      // forward graph already has both directions, so they need no table.
+      // Cycle and Drive: build reverse adjacency for backward search. Only
+      // allowed forward edges are added, so they cannot go the wrong way on a
+      // one-way road in reverse. Walk ignores one-way bits and its forward
+      // graph already has both directions, so it needs no table.
       // Drive short leg: try a forward-only search first. It needs no reverse
       // table and no backward frontier, so it saves RAM and SD reads. If it
       // fails, the full bidirectional search below still runs.
@@ -1211,22 +1324,29 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           if (!ec) break;
           done += ec;
           for (uint16_t k = 0; k < ec; k++) {
-            if (!edgeAllowed(xeb[k].pad, etaMode)) continue;
-            int cls = roadClass(xeb[k].pad);
+            uint16_t fl = xeb[k].pad;
+            int cls = roadClass(fl);
+            if (cls < 1 || cls > 3) continue;
+            // Count streets at a junction by class, not by travel direction:
+            // a one-way street is still a road at the junction.
+            if (etaMode == 2) { if (fl & 0x200) continue; }
+            else if (cls == 1) continue;
             if (cls == 2) hasMain = true;
-            if (cls >= 1 && cls <= 3) road++;
+            road++;
           }
         }
         uint8_t v = road >= 3 ? 2 : 1;
         // Walk: a 4-way node with a main road (class 2) is a road crossing.
         // It is only used when the route itself is not on that main road.
-        if (etaMode == 0 && hasMain && ecnt >= 4) v |= 4;
+        if (etaMode <= 1 && hasMain && ecnt >= 4) v |= 4;
         return v;
       };
-      double fwdDist = geo::distM(lat1, lon1, lat2, lon2);
-      bool shortFwd = etaMode == 2 && fwdDist <= 3000.0;
+      // Long coarse-tier Drive legs may still try a forward-only search first.
+      // Short city legs always use the bidirectional search below: on dense
+      // streets and one-way systems a forward-only run explores the whole box
+      // (and often fails), then the bidirectional run repeats the work.
       bool longFwd = etaMode == 2 && forwardOnlyTier;
-      if (etaMode == 2 && !ok && (shortFwd || longFwd) && gA >= 0) {
+      if (etaMode == 2 && !ok && longFwd && gA >= 0) {
         for (int i = 0; i < locCnt; i++) { locG[i] = 65535; locParent[i] = -1; locHeapPos[i] = -1; }
         int hN = 0;
         const double DEG_M = 111195.0;
@@ -1319,7 +1439,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           ok = true;
         }
       }
-      if (etaMode == 2 && !ok && !forwardOnlyTier) {
+      if (etaMode >= 1 && !ok && !forwardOnlyTier) {
         for (int i = 0; i <= locCnt; i++) revOff[i] = 0;
         for (int u = 0; u < locCnt; u++) {
           uint16_t edgeCnt = locNodes[u].edgeCnt;
@@ -1382,15 +1502,15 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       }
 
       // Bidirectional weighted A*. Forward searches from start, backward from
-      // goal, then they meet. Adaptive weight: exact (1.0) for short trips,
-      // slightly greedy (1.15 / 1.20) for longer trips. Two passes:
-      // pass 0 exact snapped segment; pass 1 relaxed fallback for small
-      // disconnected road pieces (same rule as before).
+      // goal, then they meet. Adaptive weight: exact (1.0) for short legs,
+      // slightly greedy (1.12 / 1.20) for longer legs, all modes. A city leg
+      // can be 1 km through thousands of nodes, so Walk also trades a few
+      // metres of length (at most about 1%) for a much smaller search. Two
+      // passes: pass 0 exact snapped segment; pass 1 relaxed fallback for
+      // small disconnected road pieces (same rule as before).
       int meetNode = -1;
       float meetCost = 1e30f;
       float legD = (float)geo::distM(lat1, lon1, lat2, lon2);
-      // Walk must always return the shortest distance. Cycle/Drive may trade
-      // a little accuracy for speed on long legs.
       float heurW = (etaMode == 0) ? 1.0f : (legD > 6000.0f ? 1.20f : (legD > 2000.0f ? 1.15f : 1.0f));
       bool tightSeed = snapMargin < 500.0;  // detailed streets: keep the fallback tight
       int16_t *heapArr[2] = {locHeap, locHeapB};
@@ -1409,8 +1529,13 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       };
       double hGoalLat = (etaMode == 0) ? lat2 : gLat;
       double hGoalLon = (etaMode == 0) ? lon2 : gLon;
+      // Distance-to-goal part of the node score, once per open node (2 x 3000
+      // floats = 24 KB static). Heap compares then only add g + h: same
+      // order, same route, no square root per compare.
+      static float hcF[3002], hcB[3002];
+      float *heurArr[2] = {hcF, hcB};
       auto keyVal = [&](int s, int node) -> float {
-        return (float)gArr[s][node] + heurW * (s == 0 ? distFast(node, hGoalLat, hGoalLon) : distFast(node, lat1, lon1));
+        return (float)gArr[s][node] + heurArr[s][node];
       };
       auto hSwap = [&](int s, int a, int b) {
         int16_t *hp = heapArr[s], *ps = posArr[s];
@@ -1445,9 +1570,19 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       };
       auto hPushNew = [&](int s, int v) {
         int16_t *hp = heapArr[s], *ps = posArr[s];
+        heurArr[s][v] = heurW * (s == 0 ? distFast(v, hGoalLat, hGoalLon) : distFast(v, lat1, lon1));
         int k = hSize[s];
         hp[k] = (int16_t)v; ps[v] = (int16_t)k; hSize[s]++;
         hUp(s, k);
+      };
+      // Push a improved node back into the heap. A node already in the heap
+      // moves up. A closed node (pos -2) is opened again: turn cost depends
+      // on the street you came from, so a later, cheaper arrival must count.
+      auto hReopen = [&](int s, int v) {
+        int16_t p = posArr[s][v];
+        if (p >= 0) { hUp(s, p); return; }
+        posArr[s][v] = -1;
+        hPushNew(s, v);
       };
       auto turnExtra = [&](int prev, int u, int next) -> float {
         if (etaMode == 0 || prev < 0 || next < 0) return 0.0f;
@@ -1475,8 +1610,16 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           else hUp(s, posArr[s][node]);
         };
         auto considerMeet = [&](int v) {
-          if (locHeapPos[v] == -1 || locHeapPosB[v] == -1) return;
+          // Meet when BOTH searches have reached v, open or already closed.
+          // The old test required both to be open (heap pos >= 0). A closed
+          // node has heap pos -2, so a node closed by one side was never a
+          // meet, and the searches could pass each other and miss the join.
+          if (locG[v] == 65535 || locGB[v] == 65535) return;
           float c = (float)locG[v] + (float)locGB[v];
+          // Include the turn cost at the join corner (incoming street on the
+          // forward side, outgoing street on the backward side).
+          if (etaMode >= 1 && locParent[v] >= 0 && locParentB[v] >= 0)
+            c += turnExtra(locParent[v], v, locParentB[v]);
           if (c < meetCost) { meetCost = c; meetNode = v; }
         };
         if (pass == 0) {
@@ -1538,31 +1681,31 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
               done += ec;
               for (uint16_t i = 0; i < ec; i++) {
                 int v = findLocal(eb[i].to);
-                if (v < 0 || locHeapPos[v] == -2) continue;
+                if (v < 0) continue;
                 if (!edgeAllowed(eb[i].pad, etaMode)) continue;
                 float ng = (float)locG[u] + edgeCostM(eb[i].pad, eb[i].distM, etaMode) + turnExtra(locParent[u], u, v);
                 if (ng < (float)locG[v] && ng < 65534.0f) {
                   locG[v] = (uint16_t)lroundf(ng); locParent[v] = (int16_t)u;
                   g_cls[v] = (uint8_t)roadClass(eb[i].pad);
-                  if (locHeapPos[v] == -1) hPushNew(0, v); else hUp(0, locHeapPos[v]);
+                  hReopen(0, v);
                   considerMeet(v);
                 }
               }
             }
-          } else if (etaMode == 2) {
+          } else if (etaMode >= 1) {
             for (uint32_t ri = revOff[u]; ri < revOff[u + 1]; ri++) {
               int p = (int)(revE[ri].from & 0x1FFF);
-              if (p < 0 || locHeapPosB[p] == -2) continue;
+              if (p < 0) continue;
               float ng = (float)locGB[u] + (float)revE[ri].cost + turnExtra(p, u, locParentB[u]);
               if (ng < (float)locGB[p] && ng < 65534.0f) {
                 locGB[p] = (uint16_t)lroundf(ng); locParentB[p] = (int16_t)u;
                 g_cls[nLoc + p] = (uint8_t)(revE[ri].from >> 13);
-                if (locHeapPosB[p] == -1) hPushNew(1, p); else hUp(1, locHeapPosB[p]);
+                hReopen(1, p);
                 considerMeet(p);
               }
             }
           } else {
-            // Walk/Cycle: the forward graph has both directions, so outgoing
+            // Walk: the forward graph has both directions, so outgoing
             // edges from u are also valid predecessors p -> u.
             uint16_t edgeCnt = locNodes[u].edgeCnt;
             for (uint16_t done = 0; done < edgeCnt;) {
@@ -1572,12 +1715,12 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
               for (uint16_t i = 0; i < ec; i++) {
                 if (!edgeAllowed(eb[i].pad, etaMode)) continue;
                 int p = findLocal(eb[i].to);
-                if (p < 0 || locHeapPosB[p] == -2) continue;
+                if (p < 0) continue;
                 float ng = (float)locGB[u] + edgeCostM(eb[i].pad, eb[i].distM, etaMode) + turnExtra(p, u, locParentB[u]);
                 if (ng < (float)locGB[p] && ng < 65534.0f) {
                   locGB[p] = (uint16_t)lroundf(ng); locParentB[p] = (int16_t)u;
                   g_cls[nLoc + p] = (uint8_t)roadClass(eb[i].pad);
-                  if (locHeapPosB[p] == -1) hPushNew(1, p); else hUp(1, locHeapPosB[p]);
+                  hReopen(1, p);
                   considerMeet(p);
                 }
               }
@@ -1602,7 +1745,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         }
         for (int i = pCnt - 1; i >= 0; i--)
           out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon,
-                         (uint8_t)(locNodes[g_pathBuf[i]].edgeCnt > 2 ? 1 : 0), g_cls[g_pathBuf[i]]});
+                         nodeXing(g_pathBuf[i]), g_cls[g_pathBuf[i]]});
         int lastB = meetNode;
         cur = locParentB[meetNode];
         int bCnt = 0;
@@ -1642,6 +1785,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
   free(revOff);
   free(locNodes); free(locParent); free(locParentB); free(locG); free(locGB);
   free(locHeap); free(locHeapB); free(locHeapPos); free(locHeapPosB);
+  if (outThinned) *outThinned = thinned;
   return ok;
 }
 
@@ -1666,9 +1810,19 @@ static bool aStarSeg(File &f, uint32_t nCnt, double lat1, double lon1, double la
     pad = 5000.0 + d * 0.20;
     if (pad > fullPad) pad = fullPad;
   }
+  // Too-dense box: stop before loading any node. A bigger box is even denser,
+  // so the caller gets a fast 'no' and cuts the leg in smaller pieces.
+  if (indexed && rd03BoxCount(f, nCnt, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon,
+                              lat1, lon1, lat2, lon2, pad) > (uint32_t)routeNodeBudget() * DENSE_BOX_LIMIT) {
+    routeFailReason = "Too dense";
+    return false;
+  }
+  bool thinned = false;
   bool ok = aStarSegBox(f, nCnt, lat1, lon1, lat2, lon2, out, outM, snapMargin,
-                        indexed, nodeBase, eBase, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon, pad, longTier);
-  if (!ok && pad + 1.0 < fullPad) {
+                        indexed, nodeBase, eBase, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon, pad, longTier, &thinned);
+  // A wider box only helps when the tight box was fully loaded. When nodes
+  // were dropped for space, a wider box drops even more, so skip that retry.
+  if (!ok && !thinned && pad + 1.0 < fullPad) {
     out.clear(); outM = 0;
     ok = aStarSegBox(f, nCnt, lat1, lon1, lat2, lon2, out, outM, snapMargin,
                      indexed, nodeBase, eBase, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon, fullPad, longTier);
@@ -1681,29 +1835,56 @@ static bool aStarSeg(File &f, uint32_t nCnt, double lat1, double lon1, double la
 // for every chunk. Detailed streets (hi) get one try per chunk; major roads
 // (lo) are the fast fallback if a dense box has no connected route.
 static bool tryRouteFile(const char *p1, const char *p2, const char *p3, double maxDistM, double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &sp, double &sm);
+static const char *resolveRoadPath(const char *p1, const char *p2, const char *p3, const char *tier, double lat1, double lon1, double lat2, double lon2);
 
-// Try one chunk with the detailed street file once.
+// One detailed-street piece. If the box is too dense (busy city streets) or
+// has no connected road, the piece is cut in half and tried again, up to 3
+// splits (about 375 m pieces). A too-dense box fails at once, before reading
+// nodes, so the split is cheap. Uses an explicit stack, not recursion.
 static bool routeHiChunk(double aLat, double aLon, double bLat, double bLon, std::vector<RoutePt> &sp, double &sm, int depth) {
   (void)depth;
+  struct HiSeg { double aLat, aLon, bLat, bLon; int depth; };
+  static HiSeg stk[16];
   // Reused buffer: same heap block every reroute, no malloc/free churn.
   static std::vector<RoutePt> cp;
-  cp.clear();
-  double cm = 0;
-  if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 8000.0, aLat, aLon, bLat, bLon, cp, cm)) {
-    if (!sp.empty() && !cp.empty()) sm += geo::distM(sp.back().lat, sp.back().lon, cp.front().lat, cp.front().lon);
-    for (const auto &p : cp) sp.push_back(p);
-    sm += cm;
-    return true;
+  int nStk = 0;
+  stk[nStk++] = {aLat, aLon, bLat, bLon, 0};
+  while (nStk > 0) {
+    HiSeg sg = stk[--nStk];
+    cp.clear();
+    double cm = 0;
+    double sLat = sg.aLat, sLon = sg.aLon;
+    // Start on the road where the last piece ended, so the pieces join.
+    if (!sp.empty() && geo::distM(sp.back().lat, sp.back().lon, sLat, sLon) <= 300.0) {
+      sLat = sp.back().lat; sLon = sp.back().lon;
+    }
+    if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 8000.0, sLat, sLon, sg.bLat, sg.bLon, cp, cm)) {
+      if (!sp.empty() && !cp.empty()) sm += geo::distM(sp.back().lat, sp.back().lon, cp.front().lat, cp.front().lon);
+      for (const auto &p : cp) sp.push_back(p);
+      sm += cm;
+      continue;
+    }
+    if (sg.depth >= 3 || nStk + 2 > 16) return false;
+    double mLat = (sg.aLat + sg.bLat) * 0.5, mLon = (sg.aLon + sg.bLon) * 0.5;
+    // Push the right half first, so the left half is routed first (keeps order).
+    stk[nStk++] = {mLat, mLon, sg.bLat, sg.bLon, sg.depth + 1};
+    stk[nStk++] = {sg.aLat, sg.aLon, mLat, mLon, sg.depth + 1};
   }
-  // One detailed try per chunk. If dense streets fail, the fast main-road
-  // fallback takes over; repeated split retries caused long SD stalls.
-  return false;
+  return true;
 }
 
-static bool routeChunkedHi(double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &sp, double &sm) {
+static bool routeHiBoxTooDense(double lat1, double lon1, double lat2, double lon2);
+
+static bool routeChunkedHi(double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &sp, double &sm, bool force = false) {
   double d = geo::distM(lat1, lon1, lat2, lon2);
   int parts = (int)ceil(d / 3000.0);
   if (parts < 1) parts = 1;
+  if (!force) {
+    // Dense city streets: the first chunk would be too dense. Leave it to the
+    // sparse main-road graph (see calcRoute).
+    double f = 1.0 / parts;
+    if (routeHiBoxTooDense(lat1, lon1, lat1 + (lat2 - lat1) * f, lon1 + (lon2 - lon1) * f)) return false;
+  }
   double plat = lat1, plon = lon1;
   for (int pi = 1; pi <= parts; pi++) {
     double f = (double)pi / parts;
@@ -1741,7 +1922,7 @@ static bool routeLoChunk(double aLat, double aLon, double bLat, double bLon, std
       sm += cm;
       continue;
     }
-    if (sg.depth >= 2) return false;
+    if (sg.depth >= 3) return false;
     if (nStk + 2 > 16) return false;
     double mLat = (sg.aLat + sg.bLat) * 0.5, mLon = (sg.aLon + sg.bLon) * 0.5;
     // Push right half first, so the left half is routed first (keeps order).
@@ -1751,33 +1932,124 @@ static bool routeLoChunk(double aLat, double aLon, double bLat, double bLon, std
   return true;
 }
 
+// Size one main-road chunk: the longest piece (up to maxM) from (lat1,lon1)
+// toward (lat2,lon2) whose search box holds at most target nodes, counted
+// from the RD03 grid index. Big pieces in open country mean fewer SD reads
+// and fewer joins; dense city boxes shrink so no node is dropped (thinning).
+// Returns 0 when the file has no index (old RD01/RD02 files).
+static double loFitChunkM(File &f, uint32_t nCnt, uint16_t gridN,
+                          double gMinLat, double gMaxLat, double gMinLon, double gMaxLon,
+                          double lat1, double lon1, double lat2, double lon2,
+                          double remainingM, double maxM, uint32_t target) {
+  if (!f || gridN == 0 || nCnt == 0) return 0.0;
+  double total = geo::distM(lat1, lon1, lat2, lon2);
+  if (total < 1.0) return 0.0;
+  double lenM = fmin(maxM, remainingM);
+  for (int it = 0; it < 4; it++) {
+    double frac = lenM / total;
+    if (frac > 1.0) frac = 1.0;
+    double tlat = lat1 + (lat2 - lat1) * frac;
+    double tlon = lon1 + (lon2 - lon1) * frac;
+    double pad = 900.0 + lenM * 0.15;
+    if (pad > 1500.0) pad = 1500.0;
+    uint32_t est = rd03BoxCount(f, nCnt, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon,
+                                lat1, lon1, tlat, tlon, pad);
+    if (est <= target) return lenM;
+    double k = sqrt((double)target / (double)est) * 0.9;
+    lenM *= k;
+    if (lenM < 1200.0) lenM = 1200.0;
+  }
+  return lenM;
+}
+
 static bool routeChunkedLo(double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &sp, double &sm) {
   double d = geo::distM(lat1, lon1, lat2, lon2);
-  int parts = (int)ceil(d / 4000.0);
-  if (parts < 1) parts = 1;
-  double plat = lat1, plon = lon1;
-  for (int pi = 1; pi <= parts; pi++) {
-    double f = (double)pi / parts;
-    double tlat = lat1 + (lat2 - lat1) * f;
-    double tlon = lon1 + (lon2 - lon1) * f;
-    if (!routeLoChunk(plat, plon, tlat, tlon, sp, sm, 0)) {
-      sp.clear();
-      sm = 0;
-      return false;
+  // Open the main-road file once so each chunk can be sized from its grid
+  // index. Each chunk search still resolves and opens its own file.
+  const double MAX_CHUNK_M = 12000.0;
+  const char *path = (sdOk && d > 0.0) ? resolveRoadPath("/map/roads/roads_lo.bin", "/map/roads_lo.bin", "/map/roads.bin", "lo", lat1, lon1, lat2, lon2) : nullptr;
+  File lf;
+  uint32_t lfN = 0; uint16_t lfGrid = 0;
+  double lfA0 = 0, lfA1 = 0, lfO0 = 0, lfO1 = 0;
+  if (path) {
+    lf = SD.open(path, FILE_READ);
+    if (lf) {
+      char mg[4]; uint32_t ec = 0; uint16_t gn = 0, rs = 0;
+      if (lf.read((uint8_t *)mg, 4) == 4 && !memcmp(mg, "RD03", 4) &&
+          lf.read((uint8_t *)&lfN, 4) == 4 && lf.read((uint8_t *)&ec, 4) == 4 &&
+          lf.read((uint8_t *)&gn, 2) == 2 && lf.read((uint8_t *)&rs, 2) == 2 &&
+          lf.read((uint8_t *)&lfA0, 4) == 4 && lf.read((uint8_t *)&lfA1, 4) == 4 &&
+          lf.read((uint8_t *)&lfO0, 4) == 4 && lf.read((uint8_t *)&lfO1, 4) == 4 &&
+          gn >= 1 && gn <= 1024 && lfA1 > lfA0 && lfO1 > lfO0 && lfN > 0 && lfN <= 40000000)
+        lfGrid = gn;
     }
+  }
+  bool ok = true;
+  double total = d > 1.0 ? d : 1.0;
+  double done = 0.0;
+  double plat = lat1, plon = lon1;
+  int guard = 0;
+  while (ok && done < total - 0.5 && guard++ < 400) {
+    double rem = total - done;
+    double f0 = fmin(1.0, done / total);
+    double l0Lat = lat1 + (lat2 - lat1) * f0, l0Lon = lon1 + (lon2 - lon1) * f0;
+    double step = 0.0;
+    // Allow the box to hold up to 3x the search budget: the search keeps the
+    // nodes closest to the line. Bigger boxes mean fewer, longer chunks and
+    // therefore fewer cut points where the route can zigzag. A failed piece
+    // still splits in half (routeLoChunk), so a thinned box is not a dead end.
+    if (lfGrid)
+      step = loFitChunkM(lf, lfN, lfGrid, lfA0, lfA1, lfO0, lfO1, l0Lat, l0Lon, lat2, lon2,
+                         rem, MAX_CHUNK_M, (uint32_t)routeNodeBudget() * 3u);
+    if (step <= 0.0) step = fmin(rem, 4000.0);
+    if (step > rem) step = rem;
+    double f1 = fmin(1.0, (done + step) / total);
+    double tlat = lat1 + (lat2 - lat1) * f1, tlon = lon1 + (lon2 - lon1) * f1;
+    if (!routeLoChunk(plat, plon, tlat, tlon, sp, sm, 0)) { ok = false; break; }
     // Join on the road when the last road point is near the cut point:
     // the next piece starts there, not at the straight-line cut point.
     double jd = sp.empty() ? 1e9 : geo::distM(sp.back().lat, sp.back().lon, tlat, tlon);
     if (jd <= 500.0) { plat = sp.back().lat; plon = sp.back().lon; }
     else { plat = tlat; plon = tlon; }
+    done += step;
   }
-  return true;
+  if (lf) lf.close();
+  if (!ok) { sp.clear(); sm = 0; }
+  return ok;
 }
 
 static double routeLenM(const std::vector<RoutePt> &sp) {
   double m = 0;
   for (size_t i = 1; i < sp.size(); i++) m += geo::distM(sp[i - 1].lat, sp[i - 1].lon, sp[i].lat, sp[i].lon);
   return m;
+}
+
+// Remove out-and-back spikes: a short spur that goes out and comes back to
+// almost the same point on the route (for example a detailed-street end
+// piece that arrives along the same road the main-road route leaves on).
+// A shortest path never returns to within 8 m of itself after 12 m, so any
+// such loop in the first 40 points ahead is an artefact. Called once per leg.
+static bool despikeRoute(std::vector<RoutePt> &p) {
+  if (p.size() < 4) return false;
+  bool changed = false;
+  for (int pass = 0; pass < 20; pass++) {
+    bool cut = false;
+    size_t n = p.size();
+    for (size_t i = 0; i + 2 < n && !cut; i++) {
+      double d = 0.0;
+      for (size_t j = i + 1; j < n && j <= i + 40; j++) {
+        d += geo::distM(p[j - 1].lat, p[j - 1].lon, p[j].lat, p[j].lon);
+        if (d < 12.0) continue;
+        if (geo::distM(p[i].lat, p[i].lon, p[j].lat, p[j].lon) < 8.0) {
+          p.erase(p.begin() + (i + 1), p.begin() + (j + 1));
+          cut = true; changed = true;
+          break;
+        }
+      }
+    }
+    if (!cut) break;
+  }
+  return changed;
 }
 
 static bool stitchHiEnds(std::vector<RoutePt> &sp, double &sm, double lat1, double lon1, double lat2, double lon2) {
@@ -1837,15 +2109,89 @@ static bool stitchHiEnds(std::vector<RoutePt> &sp, double &sm, double lat1, doub
   return changed;
 }
 
-static bool tryRouteFile(const char *p1, const char *p2, const char *p3, double maxDistM, double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &sp, double &sm) {
-  if (!sdOk) { routeFailReason = "No SD"; return false; }
-  const char *tier = strstr(p1, "_hi.bin") ? "hi" : (strstr(p1, "_lo.bin") ? "lo" : (strstr(p1, "_xl.bin") ? "xl" : ""));
+// True when an RD03 road file exists and its bounding box holds both points.
+static bool rd03Covers(const char *path, double lat1, double lon1, double lat2, double lon2) {
+  if (!path || !sdOk || !SD.exists(path)) return false;
+  File f = SD.open(path, FILE_READ);
+  if (!f) return false;
+  char mg[4]; uint32_t nCnt = 0, eCnt = 0; uint16_t gn = 0, rs = 0;
+  float a0 = 0, a1 = 0, o0 = 0, o1 = 0;
+  bool ok = false;
+  if (f.read((uint8_t *)mg, 4) == 4 && !memcmp(mg, "RD03", 4) &&
+      f.read((uint8_t *)&nCnt, 4) == 4 && f.read((uint8_t *)&eCnt, 4) == 4 &&
+      f.read((uint8_t *)&gn, 2) == 2 && f.read((uint8_t *)&rs, 2) == 2 &&
+      f.read((uint8_t *)&a0, 4) == 4 && f.read((uint8_t *)&a1, 4) == 4 &&
+      f.read((uint8_t *)&o0, 4) == 4 && f.read((uint8_t *)&o1, 4) == 4 &&
+      gn >= 1 && gn <= 1024 && a1 > a0 && o1 > o0 && nCnt > 0)
+    ok = lat1 >= a0 && lat1 <= a1 && lon1 >= o0 && lon1 <= o1 &&
+         lat2 >= a0 && lat2 <= a1 && lon2 >= o0 && lon2 <= o1;
+  f.close();
+  return ok;
+}
+
+// Find the road file for one search: the smallest downloaded pack for this
+// tier, or one of the plain fallback file names.
+static const char *resolveRoadPath(const char *p1, const char *p2, const char *p3, const char *tier, double lat1, double lon1, double lat2, double lon2) {
   const char *path = tier[0] ? pickRoadFileTier(tier, lat1, lon1, lat2, lon2) : nullptr;
+  bool pickedRd03 = false;
+  if (path) {
+    File f = SD.open(path, FILE_READ);
+    if (f) {
+      char m[4];
+      if (f.read((uint8_t *)m, 4) == 4 && !memcmp(m, "RD03", 4)) pickedRd03 = true;
+      f.close();
+    }
+  }
+  // Detailed tier: use the full RD03 file when it covers both ends. It has
+  // road classes and footpaths; an RD01 pack may hold streets only.
+  if (tier && !strcmp(tier, "hi") && !pickedRd03) {
+    if (rd03Covers(p1, lat1, lon1, lat2, lon2)) path = p1;
+    else if (p2 && rd03Covers(p2, lat1, lon1, lat2, lon2)) path = p2;
+  }
   if (!path) {
     if (SD.exists(p1)) path = p1;
     else if (p2 && SD.exists(p2)) path = p2;
     else if (p3 && SD.exists(p3)) path = p3;
   }
+  return path;
+}
+
+// True when the detailed-street box for a short leg is far too dense for the
+// node budget. Reads only the grid index, so it costs a few small SD reads,
+// not the 50-100 thousand node reads a full load would need.
+static bool routeHiBoxTooDense(double lat1, double lon1, double lat2, double lon2) {
+  if (!sdOk) return false;
+  double d = geo::distM(lat1, lon1, lat2, lon2);
+  if (d > 5000.0) return false;
+  const char *path = resolveRoadPath("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", "hi", lat1, lon1, lat2, lon2);
+  if (!path) return false;
+  File f = SD.open(path, FILE_READ);
+  if (!f) return false;
+  char mg[4]; uint32_t nCnt = 0, eCnt = 0;
+  bool dense = false;
+  if (f.read((uint8_t *)mg, 4) == 4 && !memcmp(mg, "RD03", 4) &&
+      f.read((uint8_t *)&nCnt, 4) == 4 && f.read((uint8_t *)&eCnt, 4) == 4 &&
+      nCnt > 0 && nCnt <= 40000000) {
+    uint16_t gn = 0, res = 0;
+    float a0 = 0, a1 = 0, o0 = 0, o1 = 0;
+    if (f.read((uint8_t *)&gn, 2) == 2 && f.read((uint8_t *)&res, 2) == 2 &&
+        f.read((uint8_t *)&a0, 4) == 4 && f.read((uint8_t *)&a1, 4) == 4 &&
+        f.read((uint8_t *)&o0, 4) == 4 && f.read((uint8_t *)&o1, 4) == 4 &&
+        gn >= 1 && gn <= 1024 && a1 > a0 && o1 > o0) {
+      double pad = 350.0 + d * 0.15;
+      if (pad > 1500.0) pad = 1500.0;
+      uint32_t est = rd03BoxCount(f, nCnt, gn, a0, a1, o0, o1, lat1, lon1, lat2, lon2, pad);
+      dense = est > (uint32_t)routeNodeBudget() * DENSE_BOX_LIMIT;
+    }
+  }
+  f.close();
+  return dense;
+}
+
+static bool tryRouteFile(const char *p1, const char *p2, const char *p3, double maxDistM, double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &sp, double &sm) {
+  if (!sdOk) { routeFailReason = "No SD"; return false; }
+  const char *tier = strstr(p1, "_hi.bin") ? "hi" : (strstr(p1, "_lo.bin") ? "lo" : (strstr(p1, "_xl.bin") ? "xl" : ""));
+  const char *path = resolveRoadPath(p1, p2, p3, tier, lat1, lon1, lat2, lon2);
   if (!path) { routeFailReason = "No road file"; return false; }
   if (geo::distM(lat1, lon1, lat2, lon2) > maxDistM) { routeFailReason = "Too far for roads"; return false; }
   File f = SD.open(path, FILE_READ);
@@ -1993,30 +2339,52 @@ static void calcRoute() {
   for (const auto &w : waypoints) {
     sp.clear(); double sm = 0.0;
     // 1. Short leg (<= 5 km): detailed local streets (roads_hi.bin).
-    // 2. Long leg (<= 20 km): detailed streets in <= 3 km chunks.
-    // 3. Fallback: major roads (roads_lo.bin) in <= 4 km chunks up to 120 km,
-    //    then detailed streets at the start and end ~1.2 km.
+    // 2. Dense city short leg: detailed streets in smaller pieces. Main roads
+    //    are only the last fallback for short legs: the sparse main-road
+    //    graph gives long walking detours and poor turn prompts (mostly
+    //    "keep left/right").
+    // 3. Longer leg: main roads (roads_lo.bin) in sized chunks up to 300 km,
+    //    then detailed streets at the start and end (~1.2 km). This is much
+    //    cheaper than detailed-street chunks and gives a clean main-road
+    //    route. Detailed streets in <= 3 km chunks are the fallback for legs
+    //    up to 20 km; very long Drive legs use the coarse motorway/A-road
+    //    tier (xl) first.
     double legM = geo::distM(cLat, cLon, w.lat, w.lon);
     bool okLeg = false;
+    // Short leg (<= 5 km): always try the normal detailed-street search
+    // first. Only when it fails (for example a box too dense for the node
+    // budget) cut the leg into smaller detailed-street pieces (routeHiChunk
+    // splits a failed piece in half, up to 3 times). Main roads are the last
+    // fallback for short legs, never the given choice.
     if (legM <= 5000.0)
       okLeg = tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 5000.0, cLat, cLon, w.lat, w.lon, sp, sm);
-    // A direct short leg can fail in busy streets (node limit). Try detailed
-    // streets in chunks before falling back to major roads (which jump).
-    // Skip the retry when a short leg is already one chunk: it would just
-    // read the same dense box again before falling back to major roads.
-    if (!okLeg && legM > 3000.0 && legM <= 20000.0)
-      okLeg = routeChunkedHi(cLat, cLon, w.lat, w.lon, sp, sm);
-    if (!okLeg && legM <= 120000.0) {
+    if (!okLeg && legM <= 5000.0)
+      okLeg = routeChunkedHi(cLat, cLon, w.lat, w.lon, sp, sm, true);
+    // Long Drive leg: the coarse motorway/A-road tier is the cheapest way
+    // to cover a long distance, so try it before the main-road chunks.
+    bool triedXl = false;
+    if (!okLeg && etaMode == 2 && legM > 30000.0 && legM <= 1000000.0) {
+      triedXl = true;
+      okLeg = routeChunkedXl(cLat, cLon, w.lat, w.lon, sp, sm);
+      if (okLeg) stitchHiEnds(sp, sm, cLat, cLon, w.lat, w.lon);
+    }
+    if (!okLeg && legM <= 300000.0) {
       okLeg = routeChunkedLo(cLat, cLon, w.lat, w.lon, sp, sm);
       if (okLeg && legM > 5000.0) stitchHiEnds(sp, sm, cLat, cLon, w.lat, w.lon);
     }
-    // 4. Very long leg (pack files only): coarse motorway/A-road tier in
-    //    <= 20 km chunks, up to 1000 km. Detailed streets near both ends.
-    if (!okLeg && legM > 20000.0 && legM <= 1000000.0) {
+    // Fallback for legs over 5 km and up to 20 km: detailed streets in
+    // <= 3 km chunks. It reads much more from the SD card, so it runs only
+    // after the main roads failed (for example a rural stop far from a main
+    // road). Short legs already had their detailed-street tries above.
+    if (!okLeg && legM > 5000.0 && legM <= 20000.0)
+      okLeg = routeChunkedHi(cLat, cLon, w.lat, w.lon, sp, sm, false);
+    // Last try for very long legs (coarse tier, Drive only, <= 1000 km).
+    if (!okLeg && !triedXl && legM > 20000.0 && legM <= 1000000.0) {
       okLeg = routeChunkedXl(cLat, cLon, w.lat, w.lon, sp, sm);
       if (okLeg) stitchHiEnds(sp, sm, cLat, cLon, w.lat, w.lon);
     }
     if (okLeg) {
+      if (despikeRoute(sp)) sm = routeLenM(sp);
       for (const auto &p : sp) activeRoute.push_back(p);
       activeRouteKm += sm / 1000.0;
       // End the leg on the road, not on the raw waypoint: a stop in a park
@@ -2052,6 +2420,235 @@ static void calcRoute() {
   // user may have moved since then, so do not call them off route at once.
   offRouteHoldMs = millis() + 12000;
   navBeepTurnId = -1;
+  routeGen++;
+}
+
+// Sound when routing ends, so the user knows it is done even with voice off.
+// Rising two-tone = route is ready. Low tone = routing failed.
+// Stop any voice clip first: a skipped sound is worse than a cut prompt, and
+// the first short tone can be lost when the speaker was idle for a long time.
+static void routeDoneSound(bool ok) {
+  if (M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.stop();
+  M5Cardputer.Speaker.setVolume(VOL_LEVELS[volIdx]);
+  delay(30);
+  if (ok) {
+    M5Cardputer.Speaker.tone(1500, 170);
+    delay(200);
+    M5Cardputer.Speaker.tone(2200, 300);
+  } else {
+    M5Cardputer.Speaker.tone(650, 420);
+  }
+}
+
+// Re-plan the rest of the route from the current position. Keep the old
+// street route if the new plan fails (never downgrade to a straight line).
+static double simBearing(double aLat, double aLon, double bLat, double bLon) {
+  double cosL = cos(geo::d2r((aLat + bLat) * 0.5));
+  double dx = (bLon - aLon) * cosL, dy = bLat - aLat;
+  return atan2(dx, dy) * 180.0 / geo::PI_D;
+}
+
+static double simTotalM() {
+  double m = 0;
+  for (size_t i = 1; i < activeRoute.size(); i++)
+    m += geo::distM(activeRoute[i - 1].lat, activeRoute[i - 1].lon, activeRoute[i].lat, activeRoute[i].lon);
+  return m;
+}
+
+static double simAlongM() {
+  double m = simSegM;
+  for (size_t i = 0; i < simSeg && i + 1 < activeRoute.size(); i++)
+    m += geo::distM(activeRoute[i].lat, activeRoute[i].lon, activeRoute[i + 1].lat, activeRoute[i + 1].lon);
+  return m;
+}
+
+// Put the fake position at the current segment point and let the view follow.
+static void simPose() {
+  if (activeRoute.size() < 2) return;
+  if (simSeg >= activeRoute.size() - 1) simSeg = activeRoute.size() - 2;
+  const RoutePt &a = activeRoute[simSeg], &b = activeRoute[simSeg + 1];
+  double len = geo::distM(a.lat, a.lon, b.lat, b.lon);
+  if (simSegM < 0.0) simSegM = 0.0;
+  if (simSegM > len) simSegM = len;
+  double f = len > 0.01 ? simSegM / len : 1.0;
+  double lat = a.lat + (b.lat - a.lat) * f;
+  double lon = a.lon + (b.lon - a.lon) * f;
+  motion.simSet(lat, lon, etaSpeedKmh(), (float)simBearing(a.lat, a.lon, b.lat, b.lon));
+  vLat = lat; vLon = lon;  // keep the camera on the simulated position
+  dirty = true;
+  barsDirty = true;
+  simLastMs = millis();
+}
+
+static void simSetAlong(double m) {
+  if (activeRoute.size() < 2) return;
+  if (m < 0) m = 0;
+  for (size_t i = 1; i < activeRoute.size(); i++) {
+    const RoutePt &a = activeRoute[i - 1], &b = activeRoute[i];
+    double len = geo::distM(a.lat, a.lon, b.lat, b.lon);
+    if (m <= len || i + 1 == activeRoute.size()) {
+      simSeg = i - 1;
+      simSegM = m > len ? len : m;
+      break;
+    }
+    m -= len;
+  }
+  simPose();
+}
+
+static void simStop() {
+  if (simOn) { simOn = false; motion.simStop(); }
+  if (locMoved) { locMoved = false; motion.simStop(); }
+}
+
+// Start or stop the simulator. On start it begins at the route start, or at
+// the route point nearest the map crosshair when the map is open and panned.
+static void simToggle() {
+  if (simOn) {
+    simStop();
+    showToast("Route sim: off");
+    dirty = true;
+    return;
+  }
+  if (locMoved) {
+    // Clear the "Start here" point, but still start the route sim when a
+    // route is ready. Pressing I after Start here used to just return to the
+    // real GPS position and never start the sim.
+    locMoved = false;
+    if (activeRoute.size() < 2) {
+      motion.simStop();
+      showToast("Real GPS location");
+      dirty = true;
+      return;
+    }
+  }
+  if (activeRoute.size() < 2) { showToast("No route: plan one first"); return; }
+  double startM = 0.0;
+  // Start at the map crosshair only when the user really panned the map.
+  // Switching from guide to map (R) leaves the view at the destination with
+  // follow off; starting the sim there said "You have arrived" at once.
+  bool useCross = (page == 0 && !dirMode && !follow && mapPanned);
+  mapPanned = false;
+  if (useCross) {
+    double acc = 0.0, best = 1e18, total = 0.0;
+    for (size_t i = 1; i < activeRoute.size(); i++) {
+      const RoutePt &a = activeRoute[i - 1], &b = activeRoute[i];
+      double len = geo::distM(a.lat, a.lon, b.lat, b.lon);
+      total += len;
+      double cosL = cos(geo::d2r((a.lat + b.lat) * 0.5));
+      double dx = (b.lon - a.lon) * cosL, dy = b.lat - a.lat;
+      double l2 = dx * dx + dy * dy;
+      double t = l2 > 1e-18 ? ((vLon - a.lon) * cosL * dx + (vLat - a.lat) * dy) / l2 : 0.0;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      double d = geo::distM(vLat, vLon, a.lat + (b.lat - a.lat) * t, a.lon + (b.lon - a.lon) * t);
+      if (d < best) { best = d; startM = acc + len * t; }
+      acc += len;
+    }
+    // Only use the crosshair when it is really on the route and not at the
+    // destination. A pan near the end made I start almost at the destination:
+    // auto-arrival then cleared the route at once, so the line vanished and
+    // the map snapped back to the real GPS position.
+    if (best > 30.0 || startM > total - 25.0) startM = 0.0;
+  }
+  simOn = true;
+  simGen = routeGen;
+  follow = true;
+  mapPanned = false;
+  simSetAlong(startM);
+  navProgSeg = 0;
+  voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0;
+  voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
+  voiceEtaNext = 0; voiceEtaForce = false;
+  offRouteHoldMs = millis() + 3000;
+  navBeepTurnId = -1;
+  char t[64];
+  snprintf(t, sizeof(t), "Sim %s  I off  , / skip", ETA_NAMES[etaMode]);
+  showToast(t);
+}
+
+// "Start here" on the map card: move the app's location to this map point.
+// Every feature that uses my location (future routes, Near me, search
+// distances, map follow, guidance) now starts there. Press I to return to
+// the real GPS position.
+static void startHereFrom(double lat, double lon) {
+  float hd = motion.haveHeading() ? motion.headingDeg() : 0.0f;
+  if (simOn) { simOn = false; motion.simStop(); }
+  locMoved = true;
+  motion.simSet(lat, lon, 0.0f, hd);  // fake pose at the map point, not moving
+  vLat = lat; vLon = lon;
+  follow = true; mapPanned = false;
+  offRouteHoldMs = millis() + 3000;
+  showToast("Start point here (I = real GPS)");
+  dirty = true;
+}
+
+// Jump along the route (metres, negative = back), for testing one hard spot.
+static void simSeek(double deltaM) {
+  if (!simOn || activeRoute.size() < 2) return;
+  double total = simTotalM();
+  double target = simAlongM() + deltaM;
+  if (target < 0) target = 0;
+  if (target > total) target = total;
+  simGen = routeGen;
+  simSetAlong(target);
+  navProgSeg = 0;
+  navBeepTurnId = -1;
+  voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
+  voiceEtaNext = 0;
+  offRouteHoldMs = millis() + 2000;
+  char t[48];
+  snprintf(t, sizeof(t), "Sim %.2f / %.2f km", target / 1000.0, total / 1000.0);
+  showToast(t);
+}
+
+// Advance the fake position along the route. Sim speed is 12x Walk/Cycle and
+// 8x Drive so a 10 km walk takes about 10 minutes to test.
+static void simStep(uint32_t now) {
+  if (!simOn) return;
+  if (activeRoute.size() < 2) { simStop(); return; }
+  if (simGen != routeGen) {
+    // Route changed (mode change or re-plan): stay at the same place and
+    // move to the nearest point of the new route.
+    double la = motion.lat(), lo = motion.lon();
+    double acc = 0.0, best = 1e18, accBest = 0.0;
+    for (size_t i = 1; i < activeRoute.size(); i++) {
+      const RoutePt &a = activeRoute[i - 1], &b = activeRoute[i];
+      double len = geo::distM(a.lat, a.lon, b.lat, b.lon);
+      double cosL = cos(geo::d2r((a.lat + b.lat) * 0.5));
+      double dx = (b.lon - a.lon) * cosL, dy = b.lat - a.lat;
+      double l2 = dx * dx + dy * dy;
+      double t = l2 > 1e-18 ? ((lo - a.lon) * cosL * dx + (la - a.lat) * dy) / l2 : 0.0;
+      if (t < 0) t = 0; else if (t > 1) t = 1;
+      double dd = geo::distM(la, lo, a.lat + (b.lat - a.lat) * t, a.lon + (b.lon - a.lon) * t);
+      if (dd < best) { best = dd; accBest = acc + len * t; }
+      acc += len;
+    }
+    simGen = routeGen;
+    simSetAlong(accBest);
+    return;
+  }
+  uint32_t dtMs = now - simLastMs;
+  simLastMs = now;
+  if (dtMs > 300) dtMs = 300;  // no big jump after a slow screen draw
+  // Real speed for the mode (same speed the ETA uses): Walk 3 mph, Cycle
+  // 10 mph, Drive 20 mph (UK) or 5 / 15 / 30 km/h (metric). Prompt timing
+  // and the time between prompts are then realistic for a real trip.
+  float advance = etaSpeedKmh() * (1000.0f / 3600.0f) * (dtMs / 1000.0f);
+  while (advance > 0.0f && simSeg + 1 < activeRoute.size()) {
+    const RoutePt &a = activeRoute[simSeg], &b = activeRoute[simSeg + 1];
+    double len = geo::distM(a.lat, a.lon, b.lat, b.lon);
+    double left = len - simSegM;
+    if (left <= 0.01) { simSeg++; simSegM = 0; continue; }
+    if ((double)advance < left) { simSegM += advance; advance = 0; }
+    else { advance -= (float)left; simSeg++; simSegM = 0; }
+  }
+  if (simSeg + 1 >= activeRoute.size()) {
+    // At the destination: hold there. Auto-arrival ends guidance and the sim.
+    simSeg = activeRoute.size() - 2;
+    simSegM = geo::distM(activeRoute[simSeg].lat, activeRoute[simSeg].lon,
+                         activeRoute[simSeg + 1].lat, activeRoute[simSeg + 1].lon);
+  }
+  simPose();
 }
 
 // Re-plan the rest of the route from the current position. Keep the old
@@ -2080,13 +2677,12 @@ static bool replanRest() {
     activeRoute.swap(routeBackup);
     activeRouteKm = oldKm;
     activeRouteIsStreet = oldSt;
+    routeDoneSound(false);
     return false;
   }
-  if (oldSt) {
-    showToast("Route updated");
-    if (voiceOn && !M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.tone(1800, 120);
-  }
-  voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceAlmost = false; voiceKick = true;
+  if (oldSt) showToast("Route updated");
+  voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
+  routeDoneSound(activeRouteIsStreet);
   return true;
 }
 
@@ -2858,7 +3454,7 @@ static void drawSearchView() {
     view.setCursor(8, 24); view.print("Type a place or airport code");
     view.setTextColor(H_DIM);
     view.setCursor(8, 38); view.print("e.g. Starbucks, Museum, JFK");
-    view.setCursor(8, 52); view.print("; . move   Enter go");
+    view.setCursor(8, 52); view.print(searchRoute ? "; . move   Enter go" : "; . move   Enter map");
     view.setCursor(8, 66); view.print("Del back   = coordinates");
     char db[40];
     snprintf(db, sizeof(db), "Places in DB: %lu", (unsigned long)placeSearch.count());
@@ -3101,19 +3697,20 @@ static void drawHelpView() {
   view.fillSprite(H_BG);
   drawHeader("Help");
   view.setFont(&fonts::Font0);
-  static const char *keys[] = {"=  -", "; . , /", "F", "Enter", "Space", "R", "V  E  U", "1 2 3", "4 5 6", "G  J  K"};
+  static const char *keys[] = {"=  -", "; . , /", "F", "Enter", "Space", "R", "V  E  U", "1 2 3", "4 5 6", "G  J  K", "I"};
   static const char *what[] = {"zoom in / out", "pan the map", "where I am", "place menu / go", "route to map centre",
                                "guide on / off", "voice / mode / units", "Explore / Near me / Go to",
-                               "Saved / Settings / Info", "home route / set home, work"};
+                               "Saved / Settings / Info", "home route / set home, work",
+                               "route sim on / off"};
   int y = 20;
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 11; i++) {
     view.setTextColor(H_SUBTLE);
     view.setCursor(10, y);
     view.print(keys[i]);
     view.setTextColor(H_TEXT);
     view.setCursor(78, y);
     view.print(what[i]);
-    y += 9;
+    y += 8;
   }
 }
 
@@ -3149,10 +3746,19 @@ static void drawSettingsView() {
 
 enum { NAV_NONE = 0, NAV_STRAIGHT, NAV_SLIGHT_L, NAV_SLIGHT_R, NAV_LEFT, NAV_RIGHT, NAV_SHARP_L, NAV_SHARP_R, NAV_UTURN, NAV_ARRIVE };
 // Extra context for walk prompts (path entry, path exit, path fork, road crossing).
-enum { CTX_NONE = 0, CTX_ENTER_PATH, CTX_TO_ROAD, CTX_FORK, CTX_CROSS };
-struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; bool enterPath; uint8_t ctx; };
-// How close to a junction before saying NOW. Walking needs less distance than driving.
-static double turnNowM() { return etaMode == 0 ? 12.0 : (etaMode == 1 ? 14.0 : 22.0); }
+enum { CTX_NONE = 0, CTX_ENTER_PATH, CTX_TO_ROAD, CTX_FORK, CTX_CROSS, CTX_SLIGHT };
+struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; bool enterPath; uint8_t ctx; bool onPath; uint8_t nextCtx; };
+// How close to a junction before saying NOW. It follows the speed, so "now"
+// lands at the junction at any pace: 2.2 s of travel, clamped per mode.
+static double turnNowM() {
+  double sp = motion.live() ? (double)motion.speedKmh() / 3.6 : 0.0;
+  if (sp < 0.5) return etaMode == 0 ? 12.0 : (etaMode == 1 ? 14.0 : 22.0);
+  double lo = etaMode == 0 ? 5.0 : (etaMode == 1 ? 8.0 : 14.0);
+  double hi = etaMode == 0 ? 10.0 : (etaMode == 1 ? 20.0 : 45.0);
+  double m = sp * 2.2;
+  if (m < lo) m = lo; else if (m > hi) m = hi;
+  return m;
+}
 
 static double navBearing(double lat1, double lon1, double lat2, double lon2) {
   double cosL = cos(geo::d2r((lat1 + lat2) * 0.5));
@@ -3189,7 +3795,7 @@ static double distToRouteM(double lat, double lon) {
 }
 
 static NavResult computeNav(double curLat, double curLon, bool haveCur) {
-  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false, 1, false, CTX_NONE};
+  NavResult res = {NAV_NONE, 0, 0, 0, -1, NAV_NONE, 0, -1, false, 1, false, CTX_NONE, false, CTX_NONE};
   const int n = (int)activeRoute.size();
   if (n < 2) return res;
 
@@ -3232,7 +3838,12 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
   res.totalM = total;
   res.remainM = total - sCur;
   res.etaMin = routeEtaMinutes(bestI, pLat, pLon);
-  if (res.remainM < 12.0) { res.kind = NAV_ARRIVE; res.turnM = res.remainM; return res; }
+  // True when the current road is a footpath (Cycle says "Continue along the footpath").
+  res.onPath = (bestI + 1 < n) && activeRoute[bestI + 1].cls == 5;
+  // Do not call it arrived yet when the destination is just after a turn.
+  // An early return here hid the last turn (no "turn left, now" and no beep)
+  // when the stop was within 12 m of the corner. Scan the last metres first;
+  // the end of computeNav turns a plain straight result into NAV_ARRIVE.
   // 2. Find the next real junction on the route, and the one after it
   // (for "turn left, then turn right" prompts). Only junction nodes can be
   // turns: shape points along the same street (bends) must not give an
@@ -3243,8 +3854,12 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     // and keep the wider fork angle. Streets keep the old limits.
     uint8_t inCls = activeRoute[j].cls;
     uint8_t outCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
-    bool pathFork = etaMode == 0 && (inCls == 5 || outCls == 5);
+    bool pathFork = etaMode <= 1 && (inCls == 5 || outCls == 5);
     // 15 m before the junction and 15 m after it (to ignore short bits).
+    // Stop at the next junction node on each side (after using the segment to
+    // it): never measure a corner by looking across a different junction. A
+    // node 10 m after a left turn used to look back across that turn and come
+    // out as a false "keep left" ("turn left, then keep left").
     double rem = 15.0, aLat = activeRoute[j].lat, aLon = activeRoute[j].lon;
     for (int k = j; k > 0 && rem > 0; k--) {
       double d = geo::distM(activeRoute[k - 1].lat, activeRoute[k - 1].lon, activeRoute[k].lat, activeRoute[k].lon);
@@ -3253,7 +3868,10 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
         aLat = activeRoute[k].lat + t * (activeRoute[k - 1].lat - activeRoute[k].lat);
         aLon = activeRoute[k].lon + t * (activeRoute[k - 1].lon - activeRoute[k].lon);
         rem = 0;
-      } else { aLat = activeRoute[k - 1].lat; aLon = activeRoute[k - 1].lon; rem -= d; }
+      } else {
+        aLat = activeRoute[k - 1].lat; aLon = activeRoute[k - 1].lon; rem -= d;
+        if (activeRoute[k - 1].xing) rem = 0;
+      }
     }
     double bLat = activeRoute[j2].lat, bLon = activeRoute[j2].lon;
     rem = 15.0;
@@ -3264,7 +3882,10 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
         bLat = activeRoute[k].lat + t * (activeRoute[k + 1].lat - activeRoute[k].lat);
         bLon = activeRoute[k].lon + t * (activeRoute[k + 1].lon - activeRoute[k].lon);
         rem = 0;
-      } else { bLat = activeRoute[k + 1].lat; bLon = activeRoute[k + 1].lon; rem -= d; }
+      } else {
+        bLat = activeRoute[k + 1].lat; bLon = activeRoute[k + 1].lon; rem -= d;
+        if (activeRoute[k + 1].xing) rem = 0;
+      }
     }
     double b1 = navBearing(aLat, aLon, activeRoute[j].lat, activeRoute[j].lon);
     double b2 = navBearing(activeRoute[j2].lat, activeRoute[j2].lon, bLat, bLon);
@@ -3279,13 +3900,21 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
       if (inCls == outCls) return NAV_NONE;
       if (a <= 35.0) return NAV_NONE;
     }
-    // Walk: catch shallower Y-forks as Keep left/right (16-60 deg, 12-72 on a path).
-    // Cycle/Drive keep the old 28 deg threshold to avoid noisy prompts.
-    double minTurn = etaMode == 0 ? (pathFork ? 12.0 : 16.0) : 28.0;
-    double slightMax = pathFork ? 72.0 : 60.0;
+    // Keep/bear hints only for shallow forks (under 45 deg, 50 on a path).
+    // A normal corner is a turn, and a tight one (120 deg or more) is sharp.
+    // A path fork of only a few degrees (the path just carries on) is quiet.
+    // A real road fork (3 or more streets) speaks even at 8 deg: a narrow
+    // split on a one-way system still needs "Keep left/right at the fork".
+    // A gentle bend of one road is not a turn: no prompt at all.
+    bool realFork = (activeRoute[j].xing & 3) >= 2;
+    double minTurn = pathFork ? 22.0 : (realFork ? 8.0 : (etaMode == 0 ? 25.0 : 28.0));
+    double slightMax = pathFork ? 50.0 : 45.0;
     if (a < minTurn) return NAV_NONE;
-    if (a < slightMax) return delta > 0 ? NAV_SLIGHT_R : NAV_SLIGHT_L;
-    if (a < 130.0) return delta > 0 ? NAV_RIGHT : NAV_LEFT;
+    if (a < slightMax) {
+      if (!pathFork && !realFork && activeRoute[j].xing) return NAV_NONE;  // road bend
+      return delta > 0 ? NAV_SLIGHT_R : NAV_SLIGHT_L;
+    }
+    if (a < 120.0) return delta > 0 ? NAV_RIGHT : NAV_LEFT;
     if (a < 165.0) return delta > 0 ? NAV_SHARP_R : NAV_SHARP_L;
     return NAV_UTURN;
   };
@@ -3297,7 +3926,6 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     return (k == NAV_SLIGHT_R || k == NAV_RIGHT || k == NAV_SHARP_R) ? 1 : -1;
   };
   auto leadBend = [&](int j, int jKind, int &kOut, int &kindOut, double &toJ) -> bool {
-    double minTurn = etaMode == 0 ? 16.0 : 28.0;
     double back = 0.0;
     int lo = j;
     while (lo > 0) {
@@ -3339,10 +3967,10 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
       while (delta > 180) delta -= 360;
       while (delta < -180) delta += 360;
       double a = fabs(delta);
-      if (a < minTurn) continue;
+      // Only a real bend before the turn, not a gentle curve of the road.
+      if (a < 45.0) continue;
       int kd;
-      if (a < 60.0) kd = delta > 0 ? NAV_SLIGHT_R : NAV_SLIGHT_L;
-      else if (a < 130.0) kd = delta > 0 ? NAV_RIGHT : NAV_LEFT;
+      if (a < 120.0) kd = delta > 0 ? NAV_RIGHT : NAV_LEFT;
       else if (a < 165.0) kd = delta > 0 ? NAV_SHARP_R : NAV_SHARP_L;
       else kd = NAV_UTURN;
       // Only a true dogleg: the bend goes the other way from the turn at j.
@@ -3358,6 +3986,37 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     if (j > bestI + 1) s += geo::distM(activeRoute[j - 1].lat, activeRoute[j - 1].lon, activeRoute[j].lat, activeRoute[j].lon);
     if (s < sCur + 0.5) continue;
     uint8_t xj = activeRoute[j].xing;
+    // The tail of a junction cluster already behind us (two junction nodes a
+    // few metres apart at one corner) must not give a second turn.
+    if (xj) {
+      int q0 = j;
+      while (q0 > 0 && activeRoute[q0 - 1].xing &&
+             geo::distM(activeRoute[q0 - 1].lat, activeRoute[q0 - 1].lon, activeRoute[q0].lat, activeRoute[q0].lon) <= 30.0)
+        q0--;
+      int eEnd = j;
+      while (eEnd + 1 < n - 1 && activeRoute[eEnd + 1].xing &&
+             geo::distM(activeRoute[eEnd].lat, activeRoute[eEnd].lon, activeRoute[eEnd + 1].lat, activeRoute[eEnd + 1].lon) <= 30.0)
+        eEnd++;
+      double d0 = 0.0;
+      for (int q = q0; q < j; q++)
+        d0 += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+      if (s - d0 <= sCur + 1.0) {
+        // The first node of this cluster is behind us. Skip the rest of the
+        // cluster tail only when q0 was a real turn of the same direction. If
+        // q0 was only a bend (no turn), the next node is the first real turn
+        // and must stay: otherwise the last turn disappears just before it.
+        // Two opposite turns on a short link also keep the tail.
+        int k0 = turnAt(q0, q0);
+        if (k0 != NAV_NONE) {
+          bool opposite = false;
+          for (int r = j; r <= eEnd; r++) {
+            int kr = turnAt(r, r);
+            if (kr != NAV_NONE && turnDir(kr) != turnDir(k0)) { opposite = true; break; }
+          }
+          if (!opposite) { j = eEnd; continue; }
+        }
+      }
+    }
     uint8_t inClsJ = activeRoute[j].cls;
     uint8_t outClsJ = (j + 1 < n) ? activeRoute[j + 1].cls : 0;
     bool classChgJ = inClsJ != outClsJ;
@@ -3369,52 +4028,148 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
              geo::distM(activeRoute[j2].lat, activeRoute[j2].lon, activeRoute[j2 + 1].lat, activeRoute[j2 + 1].lon) <= 30.0)
         j2++;
     }
-    int k = turnAt(j, j2);
+    int jEnd = j2;
     uint8_t inCls = activeRoute[j].cls;
     uint8_t outCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
-    // Walk straight across a main road (class 2) at a 4-way node.
-    bool crossHere = (etaMode == 0 && j2 == j && (xj & 4) && k == NAV_NONE &&
+    // Split junction clusters that hold two turns.
+    // Two or more junction nodes close together are normally one corner and
+    // one turn. But a short link between two real turns (for example turn left
+    // onto a 15 m road, then right onto the footpath) must give both moves.
+    // If the first turn is dropped, "turn right" points at the first junction
+    // and the user turns too early.
+    double link = 0.0;
+    if (j2 > j) {
+      for (int q = j; q < j2; q++)
+        link += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+    }
+    int jStart = j;
+    double sStart = s;
+    int kStart = (j2 > j && link >= 8.0) ? turnAt(jStart, jStart) : NAV_NONE;
+    int kEnd = NAV_NONE;
+    int k;
+    // A junction cluster that ends with a road-type change (street to footpath
+    // or back) is a turn onto the new road: measure the turn at the node that
+    // actually changes class. If the edge out of j already has the new class,
+    // the corner is at j, not at the tail j2 (10 m further on). Measuring at
+    // j2 made a real left turn look like a shallow "keep left" from far away,
+    // then change back to "turn left" only a few metres before the corner.
+    if (j2 > j && inCls != outCls) {
+      int toJ = j2;
+      for (int q = j; q < j2; q++) {
+        if (activeRoute[q].cls != activeRoute[q + 1].cls) { toJ = q; break; }
+      }
+      while (j < toJ) {
+        s += geo::distM(activeRoute[j].lat, activeRoute[j].lon, activeRoute[j + 1].lat, activeRoute[j + 1].lon);
+        j++;
+      }
+      j2 = j;
+      xj = activeRoute[j].xing;
+      inCls = activeRoute[j].cls;
+      outCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
+      k = turnAt(j, j2);
+      kEnd = (kStart != NAV_NONE) ? turnAt(j2, j2) : NAV_NONE;
+    } else {
+      k = turnAt(j, j2);
+      kEnd = (kStart != NAV_NONE) ? turnAt(j2, j2) : NAV_NONE;
+    }
+    if (kStart != NAV_NONE && kEnd != NAV_NONE && turnDir(kStart) != turnDir(kEnd)) {
+      uint8_t ninCls = activeRoute[j2].cls;
+      uint8_t noutCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
+      uint8_t nctx = CTX_NONE;
+      if (ninCls >= 2 && ninCls != 5 && noutCls == 5) nctx = CTX_ENTER_PATH;
+      else if (ninCls == 5 && noutCls > 0 && noutCls != 5) nctx = CTX_TO_ROAD;
+      else if ((kEnd == NAV_SLIGHT_L || kEnd == NAV_SLIGHT_R) && activeRoute[j2].xing) {
+        bool pf = etaMode <= 1 && (ninCls == 5 || noutCls == 5);
+        nctx = ((activeRoute[j2].xing & 3) < 2 && !pf) ? CTX_SLIGHT : CTX_FORK;
+      }
+      if (res.kind == NAV_NONE) {
+        res.kind = kStart; res.turnM = sStart - sCur; res.turnId = jStart;
+        res.junction = false; res.ctx = CTX_NONE; res.enterPath = false;
+        res.nextKind = kEnd; res.nextM = link; res.nextId = j2; res.nextCtx = nctx;
+        return res;
+      } else {
+        res.nextKind = kStart; res.nextM = sStart - sFirst; res.nextId = jStart; res.nextCtx = CTX_NONE;
+        return res;
+      }
+    }
+    // A same-class cluster may start on a gentle bend and turn at a later
+    // node (for example a path fork 5 m after a bend). Report the turn at the
+    // node that really turns, so it does not move to the next node after we
+    // pass the first one and give the same turn twice.
+    int turnNode = j;
+    double turnS = s;
+    if (k != NAV_NONE && j2 > j && inCls == outCls && turnAt(j, j) == NAV_NONE) {
+      for (int r = j + 1; r <= j2; r++) {
+        int kr = turnAt(r, r);
+        if (kr != NAV_NONE && turnDir(kr) == turnDir(k)) {
+          turnNode = r;
+          turnS = s;
+          for (int q = j; q < r; q++)
+            turnS += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+          break;
+        }
+      }
+    }
+    // Walk or Cycle straight across a main road (class 2) at a 4-way node.
+    // Only a straight move across is called "Cross the road". A left or right
+    // turn at such a node is a normal turn, not a crossing: the turn word is
+    // what the user must follow. (The old code replaced a real left turn with
+    // "Cross the road" and named the turn too early.)
+    int crossNode = -1;
+    for (int q = j; q <= j2; q++) if (activeRoute[q].xing & 4) { crossNode = q; break; }
+    bool crossHere = (etaMode <= 1 && crossNode >= 0 && k == NAV_NONE &&
                       inCls != 2 && outCls != 2 && inCls > 0 && outCls > 0);
-    // Walk straight from a street into a path, or from a path onto a street.
-    // This catches an entrance that is straight ahead (no bearing change), so
-    // an obscure park or estate cut-through still gets a spoken cue.
+    // Walk and Cycle straight from a street into a path, or from a path onto
+    // a street. This catches an entrance that is straight ahead (no bearing
+    // change), so an obscure park or estate cut-through still gets a cue.
     uint8_t straightCtx = CTX_NONE;
-    if (etaMode == 0 && k == NAV_NONE && !crossHere) {
+    if (etaMode <= 1 && k == NAV_NONE && !crossHere) {
       if (inCls >= 2 && inCls != 5 && outCls == 5) straightCtx = CTX_ENTER_PATH;
       else if (inCls == 5 && outCls > 0 && outCls != 5) straightCtx = CTX_TO_ROAD;
     }
     bool ctxManoeuvre = crossHere || straightCtx != CTX_NONE;
+    if (crossHere && crossNode >= 0) {
+      turnNode = crossNode;
+      turnS = s;
+      for (int q = j; q < crossNode; q++)
+        turnS += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+    }
     if (k != NAV_NONE || ctxManoeuvre) {
       uint8_t ctx = CTX_NONE;
-      if (etaMode == 0) {
-        if (crossHere) ctx = CTX_CROSS;
-        else if (straightCtx != CTX_NONE) ctx = straightCtx;
-        else if (inCls == 5 && outCls == 5 && (k == NAV_SLIGHT_L || k == NAV_SLIGHT_R) && xj) ctx = CTX_FORK;
-        else if (inCls >= 2 && inCls != 5 && outCls == 5) ctx = CTX_ENTER_PATH;
-        else if (inCls == 5 && outCls > 0 && outCls != 5) ctx = CTX_TO_ROAD;
+      if (crossHere) ctx = CTX_CROSS;
+      else if (straightCtx != CTX_NONE) ctx = straightCtx;
+      else if (inCls >= 2 && inCls != 5 && outCls == 5) ctx = CTX_ENTER_PATH;
+      else if (inCls == 5 && outCls > 0 && outCls != 5) ctx = CTX_TO_ROAD;
+      // A shallow split at a junction is a fork on roads too, not only on
+      // footpaths: Walk says "Keep left/right at the fork" there as well.
+      // A gentle bend of one road (no extra street at the node, not a path
+      // fork) is a real slight turn: say "Slight left/right" there.
+      else if ((k == NAV_SLIGHT_L || k == NAV_SLIGHT_R) && xj) {
+        bool pf = etaMode <= 1 && (inCls == 5 || outCls == 5);
+        ctx = ((xj & 3) < 2 && !pf) ? CTX_SLIGHT : CTX_FORK;
       }
       int kk = (crossHere || straightCtx != CTX_NONE) ? NAV_STRAIGHT : k;
       if (res.kind == NAV_NONE) {
         int bk = -1, bkind = NAV_NONE; double bToJ = 0.0;
-        if (!crossHere && xj && leadBend(j, k, bk, bkind, bToJ)) {
-          res.kind = bkind; res.turnM = (s - sCur) - bToJ; res.turnId = bk; sFirst = s;
+        if (!crossHere && xj && leadBend(turnNode, k, bk, bkind, bToJ)) {
+          res.kind = bkind; res.turnM = (turnS - sCur) - bToJ; res.turnId = bk; sFirst = turnS;
           res.junction = false; res.ctx = CTX_NONE; res.enterPath = false;
-          res.nextKind = k; res.nextM = bToJ; res.nextId = j;
+          res.nextKind = k; res.nextM = bToJ; res.nextId = turnNode;
           return res;
         }
-        res.kind = kk; res.turnM = s - sCur; res.turnId = j; sFirst = s;
+        res.kind = kk; res.turnM = turnS - sCur; res.turnId = turnNode; sFirst = turnS;
         res.junction = false; res.ctx = ctx;
         res.enterPath = (ctx == CTX_ENTER_PATH);
         for (int q = j; q <= j2; q++) if ((activeRoute[q].xing & 3) >= 2) { res.junction = true; break; }
       } else {
-        res.nextKind = kk; res.nextM = s - sFirst; res.nextId = j;
+        res.nextKind = kk; res.nextM = turnS - sFirst; res.nextId = turnNode;
         return res;
       }
     }
-    j = j2;
+    j = jEnd;
   }
   if (res.kind != NAV_NONE) return res;
-  res.kind = NAV_STRAIGHT;
+  res.kind = res.remainM < 12.0 ? NAV_ARRIVE : NAV_STRAIGHT;
   res.turnM = res.remainM;
   return res;
 }
@@ -3629,6 +4384,28 @@ static const char *voiceDirName() { if (!voiceScanned) voiceScan(); return voice
 // f1/f2 are a complete shorter phrase to use if the full prompt will not fit
 // in free RAM. The old code dropped the last clip instead, which cut sentences
 // off after words like "then" or "for".
+// True when two clips fit in one voice buffer now, or in the buffer kept from
+// the last prompt. If not, the caller plays the first clip and queues the
+// second, so a tight heap never drops the distance ("for 200 yards").
+static bool voiceClipsFit(const char *a, const char *b, const char *c = nullptr, const char *d = nullptr) {
+  const char *nm[4] = {a, b, c, d};
+  size_t need = 0;
+  int n = 0;
+  for (int i = 0; i < 4; i++) {
+    if (!nm[i]) continue;
+    const VoicePackEnt *pe = voicePackFind(nm[i]);
+    if (!pe) return false;
+    need += (size_t)pe->len;
+    n++;
+  }
+  if (n == 0 || need > 66000) return false;
+  need += (size_t)(n - 1) * (size_t)(12000 / 7);
+  if (need > 66000) return false;
+  if (voiceBuf && voiceBufCap >= need) return true;
+  size_t avail = ESP.getFreeHeap() + (voiceBuf ? voiceBufCap : 0);
+  return avail >= need + 8000;
+}
+static bool voicePairFits(const char *a, const char *b) { return voiceClipsFit(a, b, nullptr); }
 static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr,
                       const char *f1 = nullptr, const char *f2 = nullptr) {
   voiceErr[0] = 0;
@@ -3768,10 +4545,37 @@ static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, 
   return true;
 }
 
+// Spoken "continue straight" clip. v_straight is the fixed clip; a_straight
+// ("Go straight") is the fallback for old voice packs. The old a_continue
+// clip is not used: it ends with the word "for".
+static const char *voiceStraightClip() {
+  if (voiceHasClip("v_straight")) return "v_straight";
+  if (voiceHasClip("a_straight")) return "a_straight";
+  return nullptr;
+}
+
+// Cycle on a footpath: "Continue along the footpath" instead of "Continue
+// straight", so the rider knows to stay on the path through a park.
+static const char *voiceStraightClipNav(const NavResult &nav) {
+  if (etaMode == 1 && nav.onPath && voiceHasClip("c_along")) return "c_along";
+  return voiceStraightClip();
+}
+
+// Wording for a shallow turn. All modes say "Keep left/right" (and "Keep
+// left at the fork" from the fork clips), so the voice matches the screen
+// text "Keep left/right". Old voice packs fall back to "Slight left/right".
+// There is no lane data, so the voice never says "Stay in the left/right lane".
+static const char *voiceKeepClip(int kind) {
+  bool left = (kind == NAV_SLIGHT_L || kind == NAV_SHARP_L);
+  if (left && voiceHasClip("a_keep_l")) return "a_keep_l";
+  if (!left && voiceHasClip("a_keep_r")) return "a_keep_r";
+  return left ? "a_slight_l" : "a_slight_r";
+}
+
 static const char *voiceTurnClip(int kind) {
   switch (kind) {
-    case NAV_SLIGHT_L: return voiceHasClip("a_keep_l") ? "a_keep_l" : "a_slight_l";
-    case NAV_SLIGHT_R: return voiceHasClip("a_keep_r") ? "a_keep_r" : "a_slight_r";
+    case NAV_SLIGHT_L: return voiceKeepClip(kind);
+    case NAV_SLIGHT_R: return voiceKeepClip(kind);
     case NAV_LEFT: return "a_left";
     case NAV_RIGHT: return "a_right";
     case NAV_SHARP_L: return "a_sharp_l";
@@ -3782,71 +4586,140 @@ static const char *voiceTurnClip(int kind) {
 }
 
 // Fork and path hints use the extra context clips when they exist.
+// Turning onto a footpath says "Turn right onto the footpath" in one clip,
+// so every prompt (intro, advance, at the turn) names the path.
 static const char *voiceActionClip(int kind, uint8_t ctx) {
+  if (ctx == CTX_SLIGHT) {
+    if (kind == NAV_SLIGHT_L && voiceHasClip("a_slight_l")) return "a_slight_l";
+    if (kind == NAV_SLIGHT_R && voiceHasClip("a_slight_r")) return "a_slight_r";
+  }
   if (ctx == CTX_FORK) {
     if (kind == NAV_SLIGHT_L && voiceHasClip("c_fork_l")) return "c_fork_l";
     if (kind == NAV_SLIGHT_R && voiceHasClip("c_fork_r")) return "c_fork_r";
   }
+  if (ctx == CTX_ENTER_PATH) {
+    const char *pc = nullptr;
+    if (kind == NAV_LEFT) pc = "c_path_l";
+    else if (kind == NAV_RIGHT) pc = "c_path_r";
+    else if (kind == NAV_SHARP_L) pc = "c_path_sl";
+    else if (kind == NAV_SHARP_R) pc = "c_path_sr";
+    if (pc && voiceHasClip(pc)) return pc;
+  }
   return voiceTurnClip(kind);
 }
 
-// How often to give a fresh reassurance prompt on a long leg (ms).
-static uint32_t voiceRemindMs() { return etaMode == 0 ? 60000u : (etaMode == 1 ? 45000u : 40000u); }
 // Say "then <next turn>" when two turns are this close together (metres).
-static double voiceThenM() { return etaMode == 0 ? 35.0 : (etaMode == 1 ? 250.0 : 1000.0); }
+// About 25 s of travel in each mode: Walk 35 m, Cycle 110 m, Drive 300 m.
+static double voiceThenM() { return etaMode == 0 ? 35.0 : (etaMode == 1 ? 110.0 : 300.0); }
+// Distance for the advance prompt. Walk: fixed 100 yards. Cycle and Drive:
+// about the same time ahead at the current speed, clamped per mode.
+static double voiceAdvanceM() {
+  if (etaMode == 0) return 91.0;
+  double sp = motion.live() ? (double)motion.speedKmh() / 3.6 : 0.0;
+  if (sp < 0.5) return etaMode == 1 ? 140.0 : 200.0;
+  double m = etaMode == 1 ? sp * 18.0 : sp * 9.0;
+  double lo = etaMode == 1 ? 90.0 : 120.0;
+  double hi = etaMode == 1 ? 220.0 : 250.0;
+  if (m < lo) m = lo; else if (m > hi) m = hi;
+  return m;
+}
+// Close prompt distance for Cycle and Drive: "In 50/100 yards, turn right"
+// again just before the turn. Walk keeps the one advance prompt.
+static double voiceCloseM() { return etaMode == 1 ? 55.0 : (etaMode == 2 ? 110.0 : 0.0); }
+
+// Spoken distance clips by bucket. "d" = "In X", "f" = "for X".
+static const char *DUK[] = {nullptr, "d_20y", "d_30y", "d_50y", "d_100y", "d_150y", "d_200y", "d_300y", "d_400y", "d_500y", "d_600y", "d_700y", "d_800y", "d_900y", "d_1000y", "d_halfm", "d_1m", "d_2m", "d_5m", "d_10m"};
+static const char *FUK[] = {nullptr, "f_20y", "f_30y", "f_50y", "f_100y", "f_150y", "f_200y", "f_300y", "f_400y", "f_500y", "f_600y", "f_700y", "f_800y", "f_900y", "f_1000y", "f_halfm", "f_1m", "f_2m", "f_5m", "f_10m"};
+static const char *DMET[] = {nullptr, "d_20", "d_30", "d_50", "d_100", "d_150", "d_200", "d_300", "d_400", "d_500", "d_600", "d_700", "d_800", "d_900", "d_1k", "d_2k", "d_5k", "d_10k"};
+static const char *FMET[] = {nullptr, "f_20", "f_30", "f_50", "f_100", "f_150", "f_200", "f_300", "f_400", "f_500", "f_600", "f_700", "f_800", "f_900", "f_1k", "f_2k", "f_5k", "f_10k"};
+
+// Distance clip for a bucket. If the exact clip is missing (an old voice
+// pack), use the nearest one that exists, so a prompt never loses its
+// distance and never stops at "for".
+static const char *voiceBucketClip(int b, bool forClip) {
+  if (b <= 0) return nullptr;
+  const char **T = ukUnits ? (forClip ? FUK : DUK) : (forClip ? FMET : DMET);
+  int maxB = ukUnits ? 19 : 17;
+  if (b > maxB) b = maxB;
+  if (T[b] && voiceHasClip(T[b])) return T[b];
+  for (int off = 1; off <= maxB; off++) {
+    if (b - off >= 1 && T[b - off] && voiceHasClip(T[b - off])) return T[b - off];
+    if (b + off <= maxB && T[b + off] && voiceHasClip(T[b + off])) return T[b + off];
+  }
+  return nullptr;
+}
 
 // Map a distance in metres to a spoken distance bucket. The same bucket
 // number drives "In X" prompts, "for X" straight prompts and reminders.
 static int voiceBucket(double d, const char **dc, const char **fc) {
-  static const char *DUK[] = {nullptr, "d_50y", "d_100y", "d_150y", "d_200y", "d_300y", "d_400y", "d_500y", "d_600y", "d_700y", "d_800y", "d_900y", "d_1000y", "d_halfm", "d_1m", "d_2m", "d_5m", "d_10m"};
-  static const char *FUK[] = {nullptr, "f_50y", "f_100y", "f_150y", "f_200y", "f_300y", "f_400y", "f_500y", "f_600y", "f_700y", "f_800y", "f_900y", "f_1000y", "f_halfm", "f_1m", "f_2m", "f_5m", "f_10m"};
-  static const char *DMET[] = {nullptr, "d_50", "d_100", "d_150", "d_200", "d_300", "d_400", "d_500", "d_600", "d_700", "d_800", "d_900", "d_1k", "d_2k", "d_5k", "d_10k"};
-  static const char *FMET[] = {nullptr, "f_50", "f_100", "f_150", "f_200", "f_300", "f_400", "f_500", "f_600", "f_700", "f_800", "f_900", "f_1k", "f_2k", "f_5k", "f_10k"};
   int b;
   if (d < turnNowM()) b = 0;
   else if (ukUnits) {
-    // UK: 50/100 yard steps to 1000 yards, then miles.
-    if (d < 55.0) b = 1;
-    else if (d < 110.0) b = 2;
-    else if (d < 185.0) b = 3;
-    else if (d < 275.0) b = 4;
-    else if (d < 365.0) b = 5;
-    else if (d < 455.0) b = 6;
-    else if (d < 545.0) b = 7;
-    else if (d < 640.0) b = 8;
-    else if (d < 730.0) b = 9;
-    else if (d < 820.0) b = 10;
-    else if (d < 910.0) b = 11;
-    else if (d < 1015.0) b = 12;
-    else if (d < 1250.0) b = 13;   // half a mile
-    else if (d < 2500.0) b = 14;   // 1 mile
-    else if (d < 5500.0) b = 15;   // 2 miles
-    else if (d < 11000.0) b = 16;  // 5 miles
-    else b = 17;                   // 10 miles
+    // UK: 20/30 yards near the turn, then 50/100 yard steps to 1000 yards, then miles.
+    if (d < 23.0) b = 1;
+    else if (d < 38.0) b = 2;
+    else if (d < 55.0) b = 3;
+    else if (d < 110.0) b = 4;
+    else if (d < 185.0) b = 5;
+    else if (d < 275.0) b = 6;
+    else if (d < 365.0) b = 7;
+    else if (d < 455.0) b = 8;
+    else if (d < 545.0) b = 9;
+    else if (d < 640.0) b = 10;
+    else if (d < 730.0) b = 11;
+    else if (d < 820.0) b = 12;
+    else if (d < 910.0) b = 13;
+    else if (d < 1250.0) b = 14;   // 1000 yards
+    else if (d < 2500.0) b = 16;   // 1 mile
+    else if (d < 5500.0) b = 17;   // 2 miles
+    else if (d < 11000.0) b = 18;  // 5 miles
+    else b = 19;                   // 10 miles
   } else {
-    // Metric: 50 m steps to 900 m, then kilometres.
-    if (d < 55.0) b = 1;
-    else if (d < 110.0) b = 2;
-    else if (d < 185.0) b = 3;
-    else if (d < 240.0) b = 4;
-    else if (d < 340.0) b = 5;
-    else if (d < 440.0) b = 6;
-    else if (d < 540.0) b = 7;
-    else if (d < 640.0) b = 8;
-    else if (d < 740.0) b = 9;
-    else if (d < 840.0) b = 10;
-    else if (d < 940.0) b = 11;
-    else if (d < 1500.0) b = 12;   // 1 km
-    else if (d < 3500.0) b = 13;   // 2 km
-    else if (d < 7500.0) b = 14;   // 5 km
-    else b = 15;                   // 10 km
+    // Metric: 20/30 metres near the turn, then 50 m steps to 900 m, then kilometres.
+    if (d < 23.0) b = 1;
+    else if (d < 38.0) b = 2;
+    else if (d < 55.0) b = 3;
+    else if (d < 110.0) b = 4;
+    else if (d < 185.0) b = 5;
+    else if (d < 240.0) b = 6;
+    else if (d < 340.0) b = 7;
+    else if (d < 440.0) b = 8;
+    else if (d < 540.0) b = 9;
+    else if (d < 640.0) b = 10;
+    else if (d < 740.0) b = 11;
+    else if (d < 840.0) b = 12;
+    else if (d < 940.0) b = 13;
+    else if (d < 1500.0) b = 14;   // 1 km
+    else if (d < 3500.0) b = 15;   // 2 km
+    else if (d < 7500.0) b = 16;   // 5 km
+    else b = 17;                   // 10 km
   }
   if (dc) *dc = b == 0 ? nullptr : (ukUnits ? DUK[b] : DMET[b]);
   if (fc) *fc = b == 0 ? nullptr : (ukUnits ? FUK[b] : FMET[b]);
   return b;
 }
 
-// Spoken ETA: "Estimated arrival time" + "twelve minutes" (or "about one hour").
+// Say a prompt, but never say the same clips again within a few seconds.
+// This stops GPS jitter from repeating a prompt (the user hears one prompt
+// per turn). Tap / R sets voiceForceDup to repeat on purpose.
+static bool voiceSay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr,
+                     const char *f1 = nullptr, const char *f2 = nullptr) {
+  char key[96];
+  snprintf(key, sizeof(key), "%s|%s|%s|%s", c1 ? c1 : "", c2 ? c2 : "", c3 ? c3 : "", c4 ? c4 : "");
+  uint32_t now = millis();
+  if (!voiceForceDup && voiceLastSig[0] && strcmp(key, voiceLastSig) == 0 &&
+      (uint32_t)(now - voiceLastSigMs) < 3000u)
+    return true;  // already said this just now
+  if (!voicePlay(c1, c2, c3, c4, f1, f2)) return false;
+  snprintf(voiceLastSig, sizeof(voiceLastSig), "%s", key);
+  voiceLastSigMs = now;
+  return true;
+}
+
+// Spoken ETA: "Estimated arrival time" then "twelve minutes" (or "about one
+// hour"). Two steps, one clip at a time: a 34 KB one-piece prompt can fail to
+// fit in the free RAM just after routing, and the old fallback then played
+// only "Estimated arrival time" and stopped. One clip needs at most 21 KB.
 static const char *voiceEtaClip(int mins, char *buf, size_t n) {
   if (mins < 1) mins = 1;
   if (mins <= 59) snprintf(buf, n, "e_%d", mins);
@@ -3862,21 +4735,36 @@ static const char *voiceEtaClip(int mins, char *buf, size_t n) {
 // Like a Garmin, it does not repeat it on the way. Never interrupts a turn
 // prompt and never talks just before a turn.
 static void voiceEtaTick(const NavResult &nav) {
-  if (!voiceOn || activeRoute.size() < 2 || voiceEtaNext != 0) return;
+  if (!voiceOn || activeRoute.size() < 2 || voiceEtaNext < 0) return;
   uint32_t now = millis();
   if (M5Cardputer.Speaker.isPlaying()) return;
-  if (now - voiceLastMs < 2200) return;
-  double guard = etaMode == 2 ? 90.0 : 25.0;
-  if (!voiceEtaForce && nav.kind != NAV_STRAIGHT && nav.kind != NAV_NONE && nav.kind != NAV_ARRIVE &&
-      nav.turnM < turnNowM() + guard) return;
+  if (voiceEtaNext == 0 && now - voiceLastMs < 2200) return;
+  if (voiceEtaNext == 1 && now - voiceLastMs < 350) return;
+  if (nav.remainM < 12.0) return;
+  if (voiceEtaNext == 0) {
+    // Do not start the ETA just before a turn prompt.
+    if (!voiceEtaForce && nav.kind != NAV_STRAIGHT && nav.kind != NAV_NONE && nav.kind != NAV_ARRIVE &&
+        nav.turnM < turnNowM() + 25.0) return;
+    if (!voiceHasClip("a_eta")) { voiceEtaNext = -1; voiceEtaForce = false; return; }
+    if (voicePlay("a_eta", nullptr, nullptr, nullptr, "a_eta", nullptr)) {
+      voiceEtaNext = 1;  // say the time when this clip ends
+      voiceLastMs = now;
+    } else if (voiceErr[0]) {
+      voiceEtaNext = -1; voiceEtaForce = false;
+      showToast(voiceErr);
+    }
+    return;
+  }
+  // Stage 1: always finish the sentence, even if a turn comes up now.
   int m = nav.etaMin;
   if (m < 1) m = 1;
   char nm[8];
   voiceEtaClip(m, nm, sizeof(nm));
-  if (!voiceHasClip("a_eta") || !voiceHasClip(nm)) { voiceEtaNext = -1; voiceEtaForce = false; return; }
-  if (voicePlay("a_eta", nm, nullptr, nullptr, "a_eta", nullptr)) {
+  if (!voiceHasClip(nm)) { voiceEtaNext = -1; voiceEtaForce = false; return; }
+  if (voicePlay(nm, nullptr, nullptr, nullptr, nm, nullptr)) {
     voiceEtaNext = -1;  // one time only
     voiceEtaForce = false;
+    voiceLastMs = now;
   } else if (voiceErr[0]) {
     voiceEtaNext = -1;
     voiceEtaForce = false;
@@ -3884,23 +4772,98 @@ static void voiceEtaTick(const NavResult &nav) {
   }
 }
 
+// True when the result is a manoeuvre that deserves the turn-done beep.
+static bool navBeepWorthy(const NavResult &n) {
+  if (n.kind == NAV_NONE || n.kind == NAV_ARRIVE) return false;
+  if (n.kind == NAV_STRAIGHT) return n.ctx != CTX_NONE;
+  return true;
+}
+
+// Called before the voice prompts: when a turn has just been passed, beep
+// once the speaker is free. The voice tick waits for this beep, so the user
+// hears the chime first and then "Continue straight for ...".
+static void navBeepTick(uint32_t now) {
+  if (!voiceOn || activeRoute.size() < 2 || !motion.live() || !motion.gpsFresh()) { navBeepPending = 0; return; }
+  NavResult bn = computeNav(motion.lat(), motion.lon(), true);
+  int curTurn = navBeepWorthy(bn) ? bn.turnId : -1;
+  if (curTurn != navBeepTurnId) {
+    // +1: the next turn can replace this one when we are on the segment that
+    // ends at the turn node (0-1 m before it). Then navProgSeg is still the
+    // previous segment. Without +1 the confirmation beep is skipped.
+    if (navBeepTurnId >= 0 && navProgSeg + 1 >= navBeepTurnId) {
+      navBeepPending = 1;
+      // Give the GPS a moment to settle after a turn before checking off-route.
+      if ((int32_t)(now + 8000 - offRouteHoldMs) > 0) offRouteHoldMs = now + 8000;
+    }
+    navBeepTurnId = curTurn;
+  }
+  if (navBeepPending && !M5Cardputer.Speaker.isPlaying()) {
+    // A very short tone can be lost when the speaker amp is asleep: set the
+    // volume, wait a little, then play a clear 110 ms tone.
+    M5Cardputer.Speaker.setVolume(VOL_LEVELS[volIdx]);
+    delay(25);
+    M5Cardputer.Speaker.tone(1900, 110);
+    navBeepPending = 0;
+    navBeepDoneMs = millis();
+  }
+}
+
 static void voiceTick(const NavResult &nav) {
   if (!voiceOn) return;
   uint32_t now = millis();
+  // Wait for the ETA time clip: nothing may come between "Estimated arrival
+  // time" and the time itself.
+  if (voiceEtaNext == 1) return;
+  // Distance queued after a split straight prompt: "Continue straight" ...
+  // "for 200 yards". Drop it if the prompt is no longer a plain straight.
+  if (voiceNextClip[0]) {
+    if (voiceNextKind == 0 && !(nav.kind == NAV_STRAIGHT && nav.ctx == CTX_NONE)) {
+      voiceNextClip[0] = 0;
+    } else if (voiceNextKind != 0 && (uint32_t)(now - voiceNextMs) > 10000u) {
+      voiceNextClip[0] = 0;
+    } else if (M5Cardputer.Speaker.isPlaying()) {
+      return;
+    } else {
+      char nc[24];
+      snprintf(nc, sizeof(nc), "%s", voiceNextClip);
+      voiceNextClip[0] = 0;
+      if (voicePlay(nc, nullptr, nullptr, nullptr, nc, nullptr)) voiceLastMs = now;
+      else if (voiceErr[0]) showToast(voiceErr);
+      return;
+    }
+  }
   int kind = nav.kind;
   // A straight instruction with a context (cross, straight into/out of a path).
   bool ctxNav = (kind == NAV_STRAIGHT && nav.ctx != CTX_NONE);
   if (kind == NAV_NONE) { voiceLastKind = kind; return; }
   if (kind == NAV_ARRIVE) {
     voiceAlmost = false;
+    voiceNextClip[0] = 0;
     if (voiceLastKind != NAV_ARRIVE && now - voiceLastMs > 1500) {
       const char *clip = destSide < 0 ? "a_dest_left" : (destSide > 0 ? "a_dest_right" : "a_arrive");
       if (!voiceHasClip(clip)) clip = "a_arrive";
-      if (voicePlay(clip, nullptr)) {
+      if (voiceSay(clip, nullptr, nullptr, nullptr, clip, nullptr)) {
         voiceLastKind = NAV_ARRIVE; voiceLastBucket = 0; voiceLastTurn = -1; voiceLastMs = now;
       } else if (voiceErr[0]) showToast(voiceErr);
     }
     return;
+  }
+  // Route start: say "Head north" once, like Google Maps, but only when the
+  // direction is really known (GPS course or gyro, while moving) and the
+  // first turn is not already close.
+  if (!voiceHeadDone && now - voiceLastMs >= 1500 && nav.turnM > 30.0) {
+    if (motion.live() && motion.haveHeading() && motion.speedKmh() >= 2.5f) {
+      static const char *HCL[8] = {"h_n", "h_ne", "h_e", "h_se", "h_s", "h_sw", "h_w", "h_nw"};
+      int hi = (int)floorf((motion.headingDeg() + 22.5f) / 45.0f) & 7;
+      const char *hc = HCL[hi];
+      if (!voiceHasClip(hc)) voiceHeadDone = true;
+      else if (!M5Cardputer.Speaker.isPlaying()) {
+        if (voiceSay(hc, nullptr, nullptr, nullptr, hc, nullptr)) {
+          voiceLastMs = now; voiceHeadDone = true;
+          return;
+        } else if (voiceErr[0]) showToast(voiceErr);
+      }
+    }
   }
   // One gentle warning just before the end, once the last turn is done.
   double warnM = etaMode == 0 ? 70.0 : (etaMode == 1 ? 140.0 : 300.0);
@@ -3910,7 +4873,7 @@ static void voiceTick(const NavResult &nav) {
       const char *c = voiceHasClip("a_almost") ? "a_almost"
                       : (destSide < 0 ? "a_dest_left" : (destSide > 0 ? "a_dest_right" : "a_arrive"));
       if (!voiceHasClip(c)) c = "a_arrive";
-      if (voicePlay(c, nullptr)) {
+      if (voiceSay(c, nullptr, nullptr, nullptr, c, nullptr)) {
         voiceAlmost = true; voiceLastMs = now;
         voiceLastKind = NAV_STRAIGHT; voiceLastBucket = 0; voiceLastTurn = nav.turnId;
         return;
@@ -3918,27 +4881,40 @@ static void voiceTick(const NavResult &nav) {
     }
   }
   if (kind == NAV_STRAIGHT && !ctxNav) {
+    // No turn ahead: say the straight leg once (route start, or after the last
+    // turn), then a distance update every 45 s (Walk) / 60 s (Cycle) / 90 s
+    // (Drive) so an earpiece user is not left in silence for a long time.
     bool newTurn = (voiceLastKind != NAV_STRAIGHT) || (nav.turnId != voiceLastTurn);
-    if (newTurn) {
-      if (now - voiceLastMs < 1500) return;
-      bool hasStraight = voiceHasClip("a_straight");
-      const char *base = hasStraight ? "a_straight" : "a_continue";
-      const char *dc = nullptr, *fc = nullptr;
-      voiceBucket(nav.remainM, &dc, &fc);
-      bool played;
-      // "Go straight for 400 yards." (falls back to plain "Go straight".)
-      if (hasStraight && fc && nav.remainM > 45.0 && voiceHasClip(fc)) played = voicePlay(base, fc, nullptr, nullptr, base, nullptr);
-      else played = voicePlay(base, nullptr);
+    if (voiceLastKind >= 0 && (navBeepPending || (int32_t)(now - navBeepDoneMs) < 350)) return;
+    if (now - voiceLastMs < 1200) return;
+    int sb = voiceBucket(nav.remainM, nullptr, nullptr);
+    uint32_t remindMs = etaMode == 0 ? 40000u : (etaMode == 1 ? 50000u : 60000u);
+    if (!newTurn) {
+      if (now - voiceLastMs < remindMs || nav.remainM < 80.0) return;
+      // Do not say the same distance twice in a row; wait for the next bucket.
+      if (sb == voiceLastBucket && now - voiceLastMs < 2 * remindMs) return;
+    }
+    const char *base = voiceStraightClipNav(nav);
+    if (!base) return;
+    const char *fc = voiceBucketClip(sb, true);
+    bool played;
+    // "Continue straight for 400 yards." The distance is never dropped: if
+    // both clips do not fit in RAM at once, say "Continue straight" now and
+    // "for 400 yards" when it ends (voiceNextClip).
+    if (fc && nav.remainM > 45.0 && voicePairFits(base, fc)) {
+      played = voiceSay(base, fc, nullptr, nullptr, base, nullptr);
+    } else if (fc && nav.remainM > 45.0) {
+      played = voiceSay(base, nullptr, nullptr, nullptr, base, nullptr);
       if (played) {
-        voiceLastKind = NAV_STRAIGHT; voiceLastBucket = 0; voiceLastTurn = nav.turnId; voiceLastMs = now;
-      } else if (voiceErr[0]) showToast(voiceErr);
-      return;
+        snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", fc);
+        voiceNextKind = 0; voiceNextMs = now;
+      }
+    } else {
+      played = voiceSay(base, nullptr, nullptr, nullptr, base, nullptr);
     }
-    // Regular reassurance on long straight legs: "Continue straight".
-    if (now - voiceLastMs >= voiceRemindMs() && nav.remainM > 120.0) {
-      const char *clip = voiceHasClip("a_continue") ? "a_continue" : "a_straight";
-      if (voicePlay(clip, nullptr)) voiceLastMs = now;
-    }
+    if (played) {
+      voiceLastKind = NAV_STRAIGHT; voiceLastBucket = sb; voiceLastTurn = nav.turnId; voiceLastMs = now;
+    } else if (voiceErr[0]) showToast(voiceErr);
     return;
   }
   const char *act;
@@ -3950,99 +4926,202 @@ static void voiceTick(const NavResult &nav) {
   } else act = voiceActionClip(kind, nav.ctx);
   if (!act) return;
   double d = nav.turnM;
-  if (d > 20000.0) {
-    // The next turn is far away: say one opening "Continue straight" for it.
-    bool first = (voiceLastKind != NAV_STRAIGHT) || (nav.turnId != voiceLastTurn);
-    if (first && now - voiceLastMs >= 1500) {
-      const char *clip = voiceHasClip("a_continue") ? "a_continue" : "a_straight";
-      if (voicePlay(clip, nullptr)) {
-        voiceLastKind = NAV_STRAIGHT; voiceLastBucket = 0; voiceLastTurn = nav.turnId; voiceLastMs = now;
+  // A new turn is a new kind OR a new turn vertex (two lefts in a row count).
+  bool newTurn = (kind != voiceLastKind) || (nav.turnId != voiceLastTurn);
+  if (newTurn) voiceStage = 0;
+  // Prompts wait for each other: never stop a clip that is still playing.
+  // A new turn prompt is retried on the next tick when the speaker is free.
+  // After a turn is passed: let the beep finish first, then speak.
+  if (newTurn && voiceLastKind >= 0 && (navBeepPending || (int32_t)(now - navBeepDoneMs) < 350)) return;
+  if (now - voiceLastMs < 1200) return;
+  // "Follow the path to the road" is a now instruction, not a point 100 yards
+  // ahead. Say it once as it is, then add the next move when it is known:
+  // "Follow the path to the road, then continue straight for 200 yards."
+  // or "..., then turn right."
+  if (kind == NAV_STRAIGHT && nav.ctx == CTX_TO_ROAD) {
+    voiceAlmost = false;
+    if (voiceStage >= 2) return;
+    const char *sc = voiceStraightClip();
+    const char *nxt = nullptr;
+    double afterM = nav.remainM - nav.turnM;
+    if (afterM < 0) afterM = 0;
+    if (nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE && nav.nextM > 0.0 && nav.nextM <= voiceThenM()) {
+      nxt = voiceActionClip(nav.nextKind, nav.nextCtx);
+      if (!nxt) nxt = voiceTurnClip(nav.nextKind);
+    }
+    bool played = false;
+    if (voiceHasClip("c_to_road")) {
+      if (nxt && voiceHasClip("a_then") && voiceClipsFit("c_to_road", "a_then", nxt)) {
+        played = voiceSay("c_to_road", "a_then", nxt, nullptr, "c_to_road", nullptr);
+      } else if (nav.nextKind == NAV_NONE && afterM > 45.0 && sc) {
+        int b = voiceBucket(afterM, nullptr, nullptr);
+        const char *fc = voiceBucketClip(b, true);
+        if (fc && voiceClipsFit("c_to_road", "a_then", sc, fc)) {
+          played = voiceSay("c_to_road", "a_then", sc, fc, "c_to_road", nullptr);
+        } else if (fc && voiceClipsFit("c_to_road", "a_then", sc)) {
+          played = voiceSay("c_to_road", "a_then", sc, nullptr, "c_to_road", nullptr);
+          if (played) {
+            snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", fc);
+            voiceNextKind = 1; voiceNextMs = now;
+          }
+        } else {
+          played = voiceSay("c_to_road", nullptr, nullptr, nullptr, "c_to_road", nullptr);
+        }
+      } else {
+        played = voiceSay("c_to_road", nullptr, nullptr, nullptr, "c_to_road", nullptr);
       }
+    } else {
+      played = voiceSay("a_straight", nullptr, nullptr, nullptr, "a_straight", nullptr);
+    }
+    if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
+    voiceLastKind = kind; voiceLastBucket = 0; voiceLastTurn = nav.turnId; voiceLastMs = now; voiceStage = 3;
+    return;
+  }
+  if (d > 20000.0) {
+    // The next turn is very far away: say one opening "Continue straight".
+    if (!newTurn) return;
+    const char *clip = voiceStraightClipNav(nav);
+    if (clip && voiceSay(clip, nullptr, nullptr, nullptr, clip, nullptr)) {
+      voiceLastKind = kind; voiceLastBucket = 0; voiceLastTurn = nav.turnId; voiceLastMs = now; voiceStage = 1;
     }
     return;
   }
-  const char *dclip = nullptr, *fclip = nullptr;
-  int bucket = voiceBucket(d, &dclip, &fclip);
-  // A new turn is a new kind OR a new turn vertex (two lefts in a row count).
-  bool newTurn = (kind != voiceLastKind) || (nav.turnId != voiceLastTurn);
-  // A new turn replaces an old prompt that is still playing (turn taken early).
-  if (voiceLastTurn >= 0 && nav.turnId != voiceLastTurn && M5Cardputer.Speaker.isPlaying())
-    M5Cardputer.Speaker.stop();
-  bool closer = bucket < voiceLastBucket;
-  bool keep = (kind == NAV_SLIGHT_L || kind == NAV_SLIGHT_R);
-  bool remind = !newTurn && (now - voiceLastMs >= voiceRemindMs());
-  // If another turn follows closely, add "then <next action>".
+  int bucket = voiceBucket(d, nullptr, nullptr);
+  const char *dclip = voiceBucketClip(bucket, false);
+  const char *fclip = voiceBucketClip(bucket, true);
+  bool keep = (kind == NAV_SLIGHT_L || kind == NAV_SLIGHT_R) && nav.ctx != CTX_SLIGHT;
+  // If the next maneuver follows closely, name it once: "..., then turn left".
   const char *act2 = nullptr;
   bool then = false;
-  int thenMaxB = etaMode == 2 ? 10 : 6;
-  if (bucket != 0 && bucket <= thenMaxB && nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE &&
+  if (bucket != 0 && bucket <= 8 && nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE &&
       nav.nextM > 0.0 && nav.nextM <= voiceThenM() && voiceHasClip("a_then")) {
-    act2 = voiceTurnClip(nav.nextKind);
+    act2 = voiceActionClip(nav.nextKind, nav.nextCtx);
+    if (!act2) act2 = voiceTurnClip(nav.nextKind);
     if (act2) then = true;
   }
-  if (keep) {
-    // "Keep left/right" is an immediate fork hint, not a counted turn.
-    // Only near the fork: at about 150 m, at about 50 m, and at the fork.
-    if (bucket > 3) return;
-    if (!newTurn && bucket > 1) return;
-    if (!newTurn && bucket == voiceLastBucket) return;
-    if (now - voiceLastMs < 1500) return;
-    const char *pc = voiceHasClip("c_footpath") ? "c_footpath" : (voiceHasClip("a_straight") ? "a_straight" : nullptr);
-    bool pathAfter = nav.enterPath && !then && pc && voiceHasClip("a_then");
-    bool played = (bucket != 0 && then) ? voicePlay(act, "a_then", act2, nullptr, act, act2)
-                  : (pathAfter ? voicePlay(act, "a_then", pc, nullptr, act, nullptr)
-                               : voicePlay(act, nullptr));
-    if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
-    voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
+  double advD = voiceAdvanceM();
+  bool isPathClip = strncmp(act, "c_path_", 7) == 0;
+  // 1. One clear summary right after the last turn (or at the route start):
+  //    "Continue straight, for 300 yards, then turn right."
+  //    Only when the turn is well beyond the advance notice. A short gap to
+  //    the next turn gets the advance notice alone, so nothing is repeated.
+  if (voiceStage == 0 && newTurn && d > advD * 1.8) {
+    const char *sc = voiceStraightClipNav(nav);
+    if (fclip && sc && voiceHasClip("a_then")) {
+      // Low-RAM fallback: "In X, turn right." (a complete phrase).
+      if (!voiceSay(sc, fclip, "a_then", act, dclip, act)) { if (voiceErr[0]) showToast(voiceErr); return; }
+      voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
+      voiceStage = 1;
+      return;
+    }
+    voiceStage = 1;  // no intro clips: wait for the advance notice
+  }
+  // 1b. Long leg: a gentle distance update now and then (Walk 45 s, Cycle 60 s,
+  //     Drive 90 s) with the fresh distance, so an earpiece user is never left
+  //     in silence for minutes and knows the turn is still coming.
+  if (voiceStage == 1 && !newTurn && d > advD) {
+    uint32_t remindMs = etaMode == 0 ? 40000u : (etaMode == 1 ? 50000u : 60000u);
+    if (now - voiceLastMs < remindMs) return;
+    // Do not say the same distance twice in a row; wait for the next bucket.
+    if (bucket == voiceLastBucket && now - voiceLastMs < 2 * remindMs) return;
+    const char *sc = voiceStraightClipNav(nav);
+    if (fclip && sc) {
+      // When the distance bucket did not change after a long wait, add
+      // ", then <action>" so the update is not the same sentence again.
+      bool ok;
+      if (bucket == voiceLastBucket && voiceHasClip("a_then")) {
+        ok = voiceSay(sc, fclip, "a_then", act, dclip, act);
+      } else if (voicePairFits(sc, fclip)) {
+        ok = voiceSay(sc, fclip, nullptr, nullptr, sc, nullptr);
+      } else {
+        ok = voiceSay(sc, nullptr, nullptr, nullptr, sc, nullptr);
+        if (ok) {
+          snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", fclip);
+          voiceNextKind = 0; voiceNextMs = now;
+        }
+      }
+      if (!ok) { if (voiceErr[0]) showToast(voiceErr); return; }
+      voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
+    }
     return;
   }
-  // Walk mode, close turn (under 35 m): never say "In 50 yards", because it
-  // can appear right after the last turn. Chain it as "<action>, then
-  // <next>" with no distance, or wait for the "Now" prompt at 12 m.
-  if (etaMode == 0 && newTurn && bucket == 1 && d < voiceThenM()) {
-    if (!then) return;
-    if (now - voiceLastMs < 1500) return;
-    bool np = voicePlay(act, "a_then", act2, nullptr, act, act2);
-    if (!np) { if (voiceErr[0]) showToast(voiceErr); return; }
-    voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
-    return;
-  }
-  // First time we see a turn far enough away: "Go straight for 800 yards,
-  // then turn left." This is the Google/Apple style opening prompt after
-  // the previous turn, then normal ">In 400 yards, turn left" updates follow.
-  bool intro = newTurn && bucket >= 2 && fclip && voiceHasClip(fclip) &&
-               voiceHasClip("a_straight") && voiceHasClip("a_then") &&
-               !then && !ctxNav && nav.ctx != CTX_TO_ROAD;
-  if (!newTurn && !closer && !(remind && bucket >= 1)) return;
-  if (now - voiceLastMs < 1500) return;
-  bool walkCycle = etaMode != 2;
-  bool played;
+  // 2. At the turn.
   if (bucket == 0) {
-    // At the turn: "Turn right. Now." for every mode.
-    played = voicePlay(act, "d_now");
-  } else if (intro) {
-    played = voicePlay("a_straight", fclip, "a_then", act, dclip, act);
-  } else if (then) {
-    // Close double turn: "In 200 yards, turn left, then turn right."
-    played = voicePlay(dclip, act, "a_then", act2, dclip, act);
-  } else if (!ctxNav && nav.enterPath && voiceHasClip("a_then") && (voiceHasClip("c_footpath") || voiceHasClip("a_straight"))) {
-    // Entering a path: "Turn right, then take the footpath."
+    if (voiceStage == 3 && !newTurn) return;
+    bool played;
+    if (then) {
+      // Low-RAM fallback: the action alone ("Turn right."), never "right, then".
+      played = voiceSay(act, "a_then", act2, nullptr, act, nullptr);
+    } else if (!ctxNav && kind != NAV_STRAIGHT && nav.enterPath && !isPathClip &&
+               voiceHasClip("c_footpath") && voiceHasClip("a_then")) {
+      // Old voice pack: no "onto the footpath" clip, add it separately.
+      played = voiceSay(act, "a_then", "c_footpath", nullptr, act, nullptr);
+    } else if (keep || kind == NAV_STRAIGHT) {
+      // "Keep right" / "Take the footpath": no "now" needed.
+      played = voiceSay(act, nullptr, nullptr, nullptr, act, nullptr);
+    } else {
+      played = voiceSay(act, "d_now", nullptr, nullptr, act, nullptr);
+    }
+    if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
+    voiceLastKind = kind; voiceLastBucket = 0; voiceLastTurn = nav.turnId; voiceLastMs = now; voiceStage = 3;
+    return;
+  }
+  // 2b. Close prompt for Cycle and Drive: say the distance again just
+  //     before the turn (about 4-12 s ahead), so a missed advance is not a
+  //     silent gap until "now". Walk already has a short advance.
+  if (voiceStage == 2 && etaMode != 0 && d <= voiceCloseM() && bucket != voiceLastBucket) {
+    bool played;
+    if (dclip && voiceClipsFit(dclip, act))
+      played = voiceSay(dclip, act, nullptr, nullptr, dclip, act);
+    else
+      played = voiceSay(act, nullptr, nullptr, nullptr, act, nullptr);
+    if (played) {
+      voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now; voiceStage = 4;
+    } else if (voiceErr[0]) showToast(voiceErr);
+    return;
+  }
+  // 3. Advance notice, once: "In 100 yards, turn right."
+  if (voiceStage >= 2) return;
+  if (d > advD) return;
+  bool played;
+  // Last turn before the destination: add "Your destination is on the left/
+  // right." when the side is known and the 3 clips fit in one buffer. On a
+  // tight heap the 2-clip prompt plays; the arrival prompt still says it.
+  const char *destClip = nullptr;
+  // Only add "Your destination is on the left/right" to the last turn when
+  // the stop is just after it. If there is a long leg after the turn, the
+  // side is not known yet (for example 900 yards later), so wait for the
+  // arrival prompt instead of saying it at the turn.
+  double afterTurnM = nav.remainM - nav.turnM;
+  double destSideM = etaMode == 0 ? 45.0 : (etaMode == 1 ? 80.0 : 150.0);
+  if (nav.nextKind == NAV_NONE && destSide != 0 && afterTurnM <= destSideM) {
+    const char *dc = destSide < 0 ? "a_dest_left" : "a_dest_right";
+    if (voiceHasClip(dc)) destClip = dc;
+  }
+  if (then) played = voiceSay(dclip, act, "a_then", act2, dclip, act);
+  else if (destClip && voiceClipsFit(dclip, act, destClip))
+    played = voiceSay(dclip, act, destClip, nullptr, dclip, act);
+  else if (!ctxNav && !isPathClip && nav.enterPath && voiceHasClip("a_then") &&
+           (voiceHasClip("c_footpath") || voiceHasClip("a_straight"))) {
+    // Old voice pack: "In 100 yards, turn right, then take the footpath."
     const char *pc = voiceHasClip("c_footpath") ? "c_footpath" : "a_straight";
-    played = voicePlay(dclip, act, "a_then", pc, dclip, act);
-  } else if (!ctxNav && nav.ctx == CTX_TO_ROAD && voiceHasClip("c_to_road") && voiceHasClip("a_then")) {
-    // Leaving a path for a street: "In 50 yards, follow the path to the road,
-    // then turn right." Far prompts drop the distance so the 4-clip buffer
-    // limit is never exceeded.
-    if (bucket <= 2) played = voicePlay(dclip, "c_to_road", "a_then", act, dclip, act);
-    else played = voicePlay("c_to_road", "a_then", act, nullptr, act, nullptr);
-  } else if (walkCycle && bucket <= 5 && nav.junction && voiceHasClip("a_next_junction")) {
-    // Walking and cycling: name the junction so it is easy to follow.
-    played = voicePlay(dclip, "a_next_junction", act, nullptr, dclip, act);
+    played = voiceSay(dclip, act, "a_then", pc, dclip, act);
+  } else if (!ctxNav && nav.ctx == CTX_TO_ROAD && !strcmp(act, "c_to_road") && nav.nextKind > NAV_NONE &&
+             nav.nextKind < NAV_ARRIVE && voiceHasClip("a_then")) {
+    // Leaving a path for a street: "In 100 yards, follow the path to the
+    // road, then turn right."
+    const char *na = voiceTurnClip(nav.nextKind);
+    if (na) played = voiceSay(dclip, "c_to_road", "a_then", na, dclip, na);
+    else played = voiceSay(dclip, act, nullptr, nullptr, dclip, act);
+  } else if (nav.junction && !keep && kind != NAV_STRAIGHT && voiceHasClip("a_next_junction")) {
+    // "In 100 yards, turn right at the next junction."
+    played = voiceSay(dclip, act, "a_next_junction", nullptr, dclip, act);
   } else {
-    played = voicePlay(dclip, act);
+    played = voiceSay(dclip, act, nullptr, nullptr, dclip, act);
   }
   if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
-  voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
+  voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now; voiceStage = 2;
+  if (then) voiceAnnouncedTurn = nav.nextId;
 }
 
 static void drawDirView() {
@@ -4078,7 +5157,9 @@ static void drawDirView() {
     case NAV_ARRIVE: msg = destSide < 0 ? "Dest left" : (destSide > 0 ? "Dest right" : "Arrived"); break;
     default: msg = "Go straight"; break;
   }
-  if (nav.ctx == CTX_CROSS) msg = "Cross road";
+  if (nav.ctx == CTX_SLIGHT && nav.kind == NAV_SLIGHT_L) msg = "Slight left";
+  else if (nav.ctx == CTX_SLIGHT && nav.kind == NAV_SLIGHT_R) msg = "Slight right";
+  else if (nav.ctx == CTX_CROSS) msg = "Cross road";
   else if (nav.kind == NAV_STRAIGHT && nav.ctx == CTX_ENTER_PATH) msg = "Take footpath";
   else if (nav.kind == NAV_STRAIGHT && nav.ctx == CTX_TO_ROAD) msg = "Path to road";
   uint16_t iconCol = (nav.kind == NAV_ARRIVE) ? C_HOME : (nav.kind == NAV_STRAIGHT ? fg : accent);
@@ -4216,7 +5297,8 @@ static void drawBars() {
   topBar.setCursor(2, 1);
   bool alive = gnss.lastByteMs && millis() - gnss.lastByteMs < 3000;
   if (!sdOk) { topBar.setTextColor(C_BAD); topBar.print("NoSD "); }
-  if (!alive) { topBar.setTextColor(C_BAD); topBar.print("NoGPS"); }
+  if (simOn || locMoved) { topBar.setTextColor(C_WARN); topBar.print("SIM"); }
+  else if (!alive) { topBar.setTextColor(C_BAD); topBar.print("NoGPS"); }
   else if (motion.gpsFresh()) { topBar.setTextColor(C_OK); topBar.print("FIX"); }
   else if (motion.deadReckoning()) { topBar.setTextColor(C_WARN); topBar.print("DR"); }
   else { topBar.setTextColor(C_WARN); topBar.print("SEARCH"); }
@@ -4262,10 +5344,10 @@ static void drawBars() {
     printL(toast);
   } else if (page == PAGE_SEARCH && sCount && (sQuery[0] || sNearby) && !sPending) {
     botBar.setTextColor(H_DIM);
-    printL("Enter: route   ; . pick   Del: back");
+    printL(searchRoute ? "Enter: route   ; . pick   Del: back" : "Enter: map   ; . pick   Del: back");
   } else if (page == PAGE_SEARCH) {
     botBar.setTextColor(H_DIM);
-    printL("; . pick   Enter go   Del back");
+    printL(searchRoute ? "; . pick   Enter go   Del back" : "; . pick   Enter map   Del back");
   } else if (page == PAGE_COORD) {
     botBar.setTextColor(H_DIM);
     if (coordMode == 1) printL("Enter: next   Del: back");
@@ -4294,8 +5376,8 @@ static void drawBars() {
       switch (nav.kind) {
         case NAV_LEFT: tn = "Left"; break;
         case NAV_RIGHT: tn = "Right"; break;
-        case NAV_SLIGHT_L: tn = "Keep L"; break;
-        case NAV_SLIGHT_R: tn = "Keep R"; break;
+        case NAV_SLIGHT_L: tn = nav.ctx == CTX_SLIGHT ? "Slight L" : "Keep L"; break;
+        case NAV_SLIGHT_R: tn = nav.ctx == CTX_SLIGHT ? "Slight R" : "Keep R"; break;
         case NAV_SHARP_L: tn = "Sharp L"; break;
         case NAV_SHARP_R: tn = "Sharp R"; break;
         case NAV_UTURN: tn = "U-turn"; break;
@@ -4571,7 +5653,7 @@ static void drawSavedView() {
 
 static void drawMapCard() {
   // Rounded action card shown over the map after Enter.
-  const int px = 28, py = 12, pw = SCR_W - 56, ph = 80;
+  const int px = 28, py = 6, pw = SCR_W - 56, ph = 98;
   view.fillSmoothRoundRect(px, py, pw, ph, 11, H_BG);
   view.drawRoundRect(px, py, pw, ph, 11, H_LINE);
   view.drawRoundRect(px + 1, py + 1, pw - 2, ph - 2, 10, H_LINE);
@@ -4582,9 +5664,9 @@ static void drawMapCard() {
   view.setCursor(px + 9, py + 3);
   view.print(title);
   view.setFont(&fonts::Font0);
-  const char *opts[] = {"Route here", "Sync point"};
-  for (int r = 0; r < 2; r++) {
-    int y = py + 22 + r * 20;
+  const char *opts[] = {"Route here", "Start here", "Sync point"};
+  for (int r = 0; r < 3; r++) {
+    int y = py + 20 + r * 19;
     bool sel = r == mapCardSel;
     if (sel) {
       view.fillSmoothRoundRect(px + 6, y, pw - 12, 17, 6, H_ACCENT);
@@ -4598,7 +5680,7 @@ static void drawMapCard() {
     if (sel) { view.setCursor(px + pw - 18, y + 5); view.print(">"); }
   }
   view.setTextColor(H_DIM);
-  view.setCursor(px + 9, py + ph - 10);
+  view.setCursor(px + 9, py + ph - 11);
   view.print("; . pick   Enter go   Del close");
 }
 
@@ -4694,6 +5776,7 @@ static void showPreview() {
 
 static void panBy(int dxPix, int dyPix) {
   follow = false;
+  mapPanned = true;
   if (isGlobe(vLevel)) {
     int32_t lr = atlasLonRange(vLevel), tr = atlasLatRange(vLevel);
     if (tr >= 18000) dyPix = 0;  // world view: no vertical pan
@@ -4727,6 +5810,7 @@ static void centreOnMyLocation() {
   if (!havePos(a, b)) return;
   vLat = a; vLon = b;
   follow = true;
+  mapPanned = false;
   if (isGlobe(vLevel)) clampAtlasCenter();
 }
 
@@ -4752,22 +5836,31 @@ static void voicePromptNow() {
   double la = live ? motion.lat() : activeRoute[0].lat;
   double lo = live ? motion.lon() : activeRoute[0].lon;
   NavResult vn = computeNav(la, lo, live);
+  voiceForceDup = true;  // tap / R: repeat the prompt on purpose
   voiceTick(vn);
   voiceEtaTick(vn);
+  voiceForceDup = false;
   if (voiceErr[0]) { showToast(voiceErr); voiceErr[0] = 0; }
 }
 
-static void playRerouteVoice() {
+static void playRerouteVoice(const char *clip) {
   if (!voiceOn) return;
-  if (!voiceHasClip("a_rerouting")) return;
-  // Flush a stale prompt at once, then say "Rerouting" and wait for the whole
-  // clip to play. Routing starts only after this returns, so SD work cannot
-  // cut the voice off.
-  if (M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.stop();
-  if (!voicePlay("a_rerouting", nullptr)) return;
+  if (!clip) clip = "a_rerouting";
+  if (!voiceHasClip(clip)) clip = "a_rerouting";
+  if (!voiceHasClip(clip)) return;
+  // Let a clip that is already playing finish first (up to 2.5 s), so two
+  // prompts never cut each other off. A stale prompt is stopped only when it
+  // runs past this short wait.
+  if (M5Cardputer.Speaker.isPlaying()) {
+    uint32_t w0 = millis();
+    while (M5Cardputer.Speaker.isPlaying() && millis() - w0 < 2500) { gnss.poll(); delay(10); }
+    if (M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.stop();
+  }
+  voiceNextClip[0] = 0;
+  if (!voicePlay(clip, nullptr)) return;
   voiceLastMs = millis();
   uint32_t t0 = millis();
-  while (M5Cardputer.Speaker.isPlaying() && millis() - t0 < 2500) { gnss.poll(); delay(10); }
+  while (M5Cardputer.Speaker.isPlaying() && millis() - t0 < 3500) { gnss.poll(); delay(10); }
   delay(70);
   if (!M5Cardputer.Speaker.isPlaying() && voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
 }
@@ -4817,13 +5910,15 @@ static void startRouteTo(double lat, double lon, const char *name, bool sayRerou
   Waypoint w = {lat, lon, ""};
   snprintf(w.name, sizeof(w.name), "%s", name);
   waypoints.push_back(w); wptSel = 0; saveWpts();
-  voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceKick = true;
+  voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
   resetTrip();
   calcRoute(); setReplanFromLen();
   vLat = lat; vLon = lon;
   if (vLevel < 15) vLevel = 16;
   follow = false; page = 0; dirMode = true; dirty = true;
+  mapPanned = false;
   showToast(activeRouteIsStreet ? "Route ready!" : routeFailReason);
+  routeDoneSound(activeRouteIsStreet);
 }
 
 static void whereActivate(int idx) {
@@ -5080,11 +6175,10 @@ static void handleKeys() {
         searchRoute = false;
         startRouteTo(pr.lat, pr.lon, nm, false);
       } else if (sCount) {
-        // Choosing a place starts guidance at once (no extra key press).
-        const PlaceRec &pr = sRes[sSel]; char nm[32];
-        strncpy(nm, nameOf(pr), 31); nm[31] = 0;
+        // Find (S): show the place on the map, do not route. Routing is Go to,
+        // Space, or Enter on a route choice (Go to / Near me).
+        const PlaceRec &pr = sRes[sSel];
         gotoResult(pr);
-        startRouteTo(pr.lat, pr.lon, nm, false);
       }
       dirty = true; return;
     }
@@ -5129,7 +6223,7 @@ static void handleKeys() {
       else if ((c == '/' || c == 'd' || c == 'D') && !repeat) { homeSelect(homeSel); return; }
       else if ((c == 'r' || c == 'R') && !repeat && !activeRoute.empty()) {
         page = 0; dirMode = true; dirty = true;
-        voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceKick = true;
+        voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
         if (voiceOn && !voiceHaveClips()) showToast("No voice: /map/voice.pak");
         voicePromptNow();
         return;
@@ -5183,7 +6277,8 @@ static void handleKeys() {
     }
     return;
   }
-  if (!repeat && st.del && (page == 0 || page == 1 || page == 2 || page == 3)) {
+  // Del closes the map action card first; only the next Del goes to the menu.
+  if (!repeat && st.del && (page == 0 || page == 1 || page == 2 || page == 3) && !(page == 0 && mapCard && !dirMode)) {
     page = PAGE_HOME; dirty = true; return;
   }
   if (page == 0 && mapCard && !dirMode) {
@@ -5192,11 +6287,11 @@ static void handleKeys() {
     bool go = false;
     for (char c : st.word) {
       if (c == ';' || c == ',' || c == 'w' || c == 'W') { if (mapCardSel > 0) mapCardSel--; }
-      else if (c == '.' || c == 's' || c == 'S') { if (mapCardSel < 1) mapCardSel++; }
+      else if (c == '.' || c == 's' || c == 'S') { if (mapCardSel < 2) mapCardSel++; }
       else if ((c == '/' || c == 'd' || c == 'D') && !repeat) go = true;
     }
     if (aUp || aLeft) { if (mapCardSel > 0) mapCardSel--; }
-    else if (aDown) { if (mapCardSel < 1) mapCardSel++; }
+    else if (aDown) { if (mapCardSel < 2) mapCardSel++; }
     else if (aRight && !repeat) go = true;
     if (st.enter && !repeat) go = true;
     if (go) {
@@ -5205,6 +6300,10 @@ static void handleKeys() {
         snprintf(nm, sizeof(nm), "%s", cardName);
         mapCard = 0;
         startRouteTo(cardLat, cardLon, nm, false);
+      } else if (mapCardSel == 1) {
+        // Moved location: the app treats this map point as my position.
+        mapCard = 0;
+        startHereFrom(cardLat, cardLon);
       } else {
         // Mark this place for O-NAV Sync (download tiles/places/roads here).
         mapCard = 0;
@@ -5251,10 +6350,10 @@ static void handleKeys() {
   for (char c : st.word) {
     int step = 40;
     switch (c) {
-      case ';': if (page == 0) panBy(0, -step); break;
-      case '.': if (page == 0) panBy(0, step); break;
-      case ',': if (page == 0) panBy(-step * 3 / 2, 0); break;
-      case '/': if (page == 0) panBy(step * 3 / 2, 0); break;
+      case ';': if (page == 0 && simOn) simSeek(-1000.0); else if (page == 0) panBy(0, -step); break;
+      case '.': if (page == 0 && simOn) simSeek(1000.0); else if (page == 0) panBy(0, step); break;
+      case ',': if (page == 0 && simOn) simSeek(-100.0); else if (page == 0) panBy(-step * 3 / 2, 0); break;
+      case '/': if (page == 0 && simOn) simSeek(100.0); else if (page == 0) panBy(step * 3 / 2, 0); break;
       case '=': case '+':
         // Zoom in by hand. When leaving the atlas while still following,
         // use my current position so the street map opens on me.
@@ -5314,6 +6413,7 @@ static void handleKeys() {
             saveSettings();
             break;
           case 'c': case 'C': trailCnt = 0; trailHead = 0; pinValid = false; activeRoute.clear(); dirty = true; break;
+          case 'i': case 'I': simToggle(); break;
           case 't': case 'T':
             trailOn = !trailOn;
             if (!trailOn) { trailCnt = 0; trailHead = 0; }
@@ -5374,6 +6474,7 @@ static void handleKeys() {
               vLat = homeLat; vLon = homeLon;
               if (vLevel < 15) vLevel = 16;
               follow = false; dirMode = false; page = 0; dirty = true;
+              mapPanned = false;
             } else showToast("No home yet: press J twice");
             break;
           case 'g': case 'G': {
@@ -5392,8 +6493,10 @@ static void handleKeys() {
             vLat = homeLat; vLon = homeLon;
             if (vLevel < 15) vLevel = 16;
             follow = false; page = 0; dirMode = true; dirty = true;
-            voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceKick = true;
+            mapPanned = false;
+            voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
             showToast(activeRouteIsStreet ? "Home route ready!" : routeFailReason);
+            routeDoneSound(activeRouteIsStreet);
             break;
           }
           case 'n': case 'N': {
@@ -5417,7 +6520,7 @@ static void handleKeys() {
           case 'r': case 'R':
             dirMode = !dirMode;
             voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false;
-            if (dirMode) voiceKick = true;
+            if (dirMode) { voiceHeadDone = false; voiceKick = true; }
             if (dirMode) {
               page = 0;
               if (voiceOn && !voiceHaveClips()) showToast("No voice: /map/voice.pak");
@@ -5445,19 +6548,18 @@ static void handleKeys() {
             else if (ukUnits) snprintf(t, sizeof(t), "Mode: %s (%.0f mph)", ETA_NAMES[etaMode], ETA_MPH[etaMode]);
             else snprintf(t, sizeof(t), "Mode: %s (%.0fkm/h)", ETA_NAMES[etaMode], ETA_KMH_METRIC[etaMode]);
             saveSettings();
-            // Walk and Cycle use the same roads and costs in this firmware
-            // (same edges, same penalties, same node masks), so switching
-            // between them only changes ETA and prompt timing. Drive needs a
-            // new route. Wait 800 ms for more E presses, then replan once for
-            // the final mode only when the route profile really changed.
+            // Walk and Cycle now use different rules: Cycle follows one-way
+            // streets, Walk ignores them. Switching between any two modes
+            // needs a new route. Wait 800 ms for more E presses, then replan
+            // once for the final mode only when the route profile changed.
             // Replan only when there is a live route. Saved or leftover
             // waypoints with no active route must not start a route by themselves.
             if (!waypoints.empty() && activeRoute.size() >= 2) {
-              bool sameFoot = (activeRouteMode == 0 || activeRouteMode == 1) && etaMode != 2;
+              bool sameFoot = activeRouteMode == etaMode;
               if (sameFoot) {
                 modeReplanPending = false;
                 voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1;
-                voiceAlmost = false; voiceKick = true;
+                voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
               } else {
                 modeReplanPending = true;
                 modeReplanDue = millis() + 800;
@@ -5609,6 +6711,7 @@ void loop() {
   gnss.autoDetectTick();
   uint32_t now = millis();
   motion.update(now, gnss.fix);
+  simStep(now);  // route simulator (key I): advance the fake position
   handleKeys();
   // The voice buffer stays allocated between prompts (see voicePlay); it is
   // freed before routing or when voice is turned off.
@@ -5616,15 +6719,17 @@ void loop() {
   if (modeReplanPending && (int32_t)(millis() - modeReplanDue) >= 0) {
     modeReplanPending = false;
     if (!waypoints.empty() && activeRoute.size() >= 2) {
-      // Fast E presses can land back on Walk/Cycle after passing Drive.
-      if ((activeRouteMode == 0 || activeRouteMode == 1) && etaMode != 2) {
+      // Fast E presses can land back on the same mode.
+      if (activeRouteMode == etaMode) {
         voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1;
-        voiceAlmost = false; voiceKick = true;
+        voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
       } else {
+        static const char *modeSub[] = {"For walking", "For cycling", "For driving"};
+        static const char *modeClip[] = {"a_reroute_walk", "a_reroute_cycle", "a_reroute_drive"};
         showToast("Rerouting...");
         drawBars();
-        showBusy("Rerouting", "Travel mode");
-        playRerouteVoice();  // full clip first, then the routing work
+        showBusy("Rerouting", modeSub[etaMode % 3]);
+        playRerouteVoice(modeClip[etaMode % 3]);  // full clip first, then the routing work
         bool ok = replanRest();
         if (ok) {
           setReplanFromLen();
@@ -5641,7 +6746,7 @@ void loop() {
 
   addTrail();
   // Trip data for the arrival summary: GPS distance and moving time.
-  if (activeRoute.size() >= 2 && motion.live() && motion.gpsFresh()) {
+  if (activeRoute.size() >= 2 && motion.live() && motion.gpsFresh() && !simOn) {
     uint32_t tn = millis();
     double la = motion.lat(), lo = motion.lon();
     if (!tripLastFixMs) { tripLastLat = la; tripLastLon = lo; tripLastFixMs = tn; }
@@ -5706,11 +6811,19 @@ void loop() {
     drawnLat = vLat; drawnLon = vLon;
     renderView();
   }
+  // Route checks are heavy on long routes. Run them 2.5 times a second,
+  // not every loop tick. A 5 ms loop stays free for keys and the screen.
+  static uint32_t lastNavCheckMs = 0;
+  bool navDue = (uint32_t)(now - lastNavCheckMs) >= 400;
+  if (navDue) lastNavCheckMs = now;
+  // The turn-passed beep runs before the voice prompts, so the beep always
+  // comes first and the next "Continue straight for ..." line follows it.
+  if (navDue) navBeepTick(now);
   // Voice works on the map page and in direction mode, even while the screen is off.
   if (screenOff) {
     if (motion.live() && !activeRoute.empty()) {
       static uint32_t lastSleepVoiceMs = 0;
-      if (voiceKick || now - lastSleepVoiceMs > 500) {
+      if (voiceKick || now - lastSleepVoiceMs > (simOn ? 100u : 500u)) {
         lastSleepVoiceMs = now;
         NavResult vn = computeNav(motion.lat(), motion.lon(), true);
         if (voiceOn) {
@@ -5734,7 +6847,7 @@ void loop() {
     // Voice runs here for both the map and the guide page. It no longer
     // waits for the guide redraw, so prompts arrive on time.
     static uint32_t lastMapVoiceMs = 0;
-    if (voiceKick || now - lastMapVoiceMs > 500) {
+    if (voiceKick || now - lastMapVoiceMs > (simOn ? 100u : 500u)) {
       lastMapVoiceMs = now;
       voiceKick = false;
       NavResult vn = computeNav(motion.lat(), motion.lon(), true);
@@ -5772,11 +6885,6 @@ void loop() {
       }
     }
   }
-  // Route checks are heavy on long routes. Run them 2.5 times a second,
-  // not every loop tick. A 5 ms loop stays free for keys and the screen.
-  static uint32_t lastNavCheckMs = 0;
-  bool navDue = (uint32_t)(now - lastNavCheckMs) >= 400;
-  if (navDue) lastNavCheckMs = now;
   if (navDue && !waypoints.empty() && motion.live() && !activeRoute.empty()) {
     double offM = distToRouteM(motion.lat(), motion.lon());
     static uint32_t offSinceMs = 0, lastReplanMs = 0;
@@ -5841,23 +6949,6 @@ void loop() {
           dirty = true;
         }
       }
-    }
-  }
-  // Short beep when a turn has been passed on the route, so the user knows
-  // the turn was taken before the next voice prompt.
-  if (navDue && activeRoute.size() >= 2 && motion.live() && motion.gpsFresh()) {
-    NavResult bn = computeNav(motion.lat(), motion.lon(), true);
-    bool isTurn = bn.kind == NAV_SLIGHT_L || bn.kind == NAV_SLIGHT_R || bn.kind == NAV_LEFT ||
-                  bn.kind == NAV_RIGHT || bn.kind == NAV_SHARP_L || bn.kind == NAV_SHARP_R ||
-                  bn.kind == NAV_UTURN;
-    int curTurn = isTurn ? bn.turnId : -1;
-    if (curTurn != navBeepTurnId) {
-      if (navBeepTurnId >= 0 && navProgSeg >= navBeepTurnId) {
-        if (voiceOn && !M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.tone(1800, 60);
-        // Give the GPS a moment to settle after a turn before checking off-route.
-        if ((int32_t)(now + 8000 - offRouteHoldMs) > 0) offRouteHoldMs = now + 8000;
-      }
-      navBeepTurnId = curTurn;
     }
   }
   // Auto-arrival: stop guidance a moment after reaching the destination.

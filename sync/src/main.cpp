@@ -506,7 +506,7 @@ static bool fetchOverpassRoads(double lat, double lon, int radiusM, bool mainOnl
   char around[64];
   snprintf(around, sizeof(around), "around:%d,%.6f,%.6f", radiusM, lat, lon);
   String q = mainOnly ? "[out:json][timeout:180];way[\"highway\"~\"^(motorway|trunk|primary|secondary)$\"]("
-                      : "[out:json][timeout:180];way[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|pedestrian)$\"](";
+                      : "[out:json][timeout:180];way[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|footway|path|steps|cycleway|bridleway)$\"](";
   q += around;
   q += ");out geom;";
   String body = "data=";

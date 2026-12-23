@@ -9,7 +9,7 @@ All files are in the Linux root folder `/` and on the release page.
 | File | Root path | Use |
 |---|---|---|
 | Firmware package | `/O-NAV-merged.bin` | Upload in the **Firmware package** field. |
-| Cover image | `/m5burner-cover.png` | Upload in the **Cover** field, if one is shown. 1600×900, 145 KB. |
+| Cover image | `/m5burner-cover.png` | Upload in the **Cover** field, if one is shown. 1600×900, 657 KB. Rendered Cardputer ADV body with the real O-NAV screen photo from poster 6. |
 | Four-screen collage | `/screen-collage.png` | Upload as a gallery image, or use in the description. 1600×900, 274 KB. |
 | Screen images | `/screen-map.png`, `/screen-direction.png`, `/screen-home.png`, `/screen-saved.png` | Extra gallery images if the form has room. |
 | Poster | `/poster-6-device-map.jpg` | Optional gallery or promo image. A rendered Cardputer ADV body with a real O-NAV screen. Label it as a mockup. 1600×2400, 393 KB. |

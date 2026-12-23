@@ -33,11 +33,48 @@ PEAK = 116.0  # max |sample| around 128 -> max 244, same as the old clips
 
 NEW_CLIPS = {
     "c_footpath": "Take the footpath.",
+    "c_along": "Continue along the footpath.",
     "c_to_road": "Follow the path to the road.",
     "c_fork_l": "Keep left at the fork.",
     "c_fork_r": "Keep right at the fork.",
     "c_cross": "Cross the road.",
     "a_back": "Back on route.",
+    # Dec 23: turning onto a footpath, one clip for each turn kind.
+    "c_path_l": "Turn left onto the footpath.",
+    "c_path_r": "Turn right onto the footpath.",
+    "c_path_sl": "Sharp left onto the footpath.",
+    "c_path_sr": "Sharp right onto the footpath.",
+    # Dec 22: "Continue straight" prefix and mode words for shallow turns.
+    # The old a_continue clip ended with "for"; replace it as well.
+    "a_continue": "Continue straight",
+    "v_straight": "Continue straight",
+    "v_bike_l": "Bear left.",
+    "v_bike_r": "Bear right.",
+    "v_drive_l": "Stay in the left lane.",
+    "v_drive_r": "Stay in the right lane.",
+    # Dec 23: compass heading at the start of a route ("Head north.").
+    # Kept in the pack format but no longer played: most users have no compass.
+    "h_n": "Head north.",
+    "h_ne": "Head north east.",
+    "h_e": "Head east.",
+    "h_se": "Head south east.",
+    "h_s": "Head south.",
+    "h_sw": "Head south west.",
+    "h_w": "Head west.",
+    "h_nw": "Head north west.",
+    # Dec 23: mode-change reroute says which travel mode it is for.
+    "a_reroute_walk": "Rerouting for walking.",
+    "a_reroute_cycle": "Rerouting for cycling.",
+    "a_reroute_drive": "Rerouting for driving.",
+    # Dec 23: short distance clips for the last cue before a turn.
+    "d_20y": "In twenty yards.",
+    "d_30y": "In thirty yards.",
+    "f_20y": "for twenty yards",
+    "f_30y": "for thirty yards",
+    "d_20": "In twenty metres.",
+    "d_30": "In thirty metres.",
+    "f_20": "for twenty metres",
+    "f_30": "for thirty metres",
 }
 
 
@@ -107,15 +144,16 @@ def to_cmv1(samples, in_rate):
         a = max(0, int(idx[0]) - pad)
         b = min(len(samples), int(idx[-1]) + pad + 1)
         samples = samples[a:b]
-    # Simple antialias average, then linear resample to 12 kHz.
-    if len(samples) > 4:
-        k = np.ones(5, dtype=np.float32) / 5.0
-        samples = np.convolve(samples, k, mode="same")
+    # Resample to 12 kHz with a clean FFT low-pass. The old 5-tap average
+    # removed the high sounds and made the new clips sound muffled, like a
+    # different voice from the rest of the pack.
     if in_rate != RATE:
         n_out = max(1, int(round(len(samples) * RATE / in_rate)))
-        x_old = np.arange(len(samples), dtype=np.float64)
-        x_new = np.linspace(0, len(samples) - 1, n_out)
-        samples = np.interp(x_new, x_old, samples).astype(np.float32)
+        spec = np.fft.rfft(samples)
+        keep = np.zeros(n_out // 2 + 1, dtype=complex)
+        m = min(len(spec), len(keep))
+        keep[:m] = spec[:m]
+        samples = (np.fft.irfft(keep, n_out) * (n_out / len(samples))).astype(np.float32)
     peak = float(np.max(np.abs(samples)))
     if peak > 0:
         samples = samples * (PEAK / peak)

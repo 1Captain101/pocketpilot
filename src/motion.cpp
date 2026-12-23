@@ -37,7 +37,38 @@ bool MotionFusion::takeTap() {
   return true;
 }
 
+void MotionFusion::simSet(double lat, double lon, float speedKmh, float headingDeg) {
+  simOn_ = true;
+  simLat_ = lat; simLon_ = lon; simSpeedKmh_ = speedKmh; simHeadingDeg_ = headingDeg;
+  // Make the fake pose valid at once, not after the next update(). The map,
+  // route line and guidance redraw in the same loop as the key press, so a
+  // stale real GPS pose was used for one frame (and longer if the loop waited).
+  poseValid_ = true;
+  gpsFresh_ = true;
+  drActive_ = false;
+  headingValid_ = true;
+  fixAgeMs_ = 0;
+  hdop_ = 1.0f;
+}
+
 void MotionFusion::update(uint32_t now, const GnssFix &fix) {
+  if (simOn_) {
+    // Route simulator: a fake position on the active route. The app sees a
+    // fresh fix, so guidance, turn beeps and voice run as on a real trip.
+    poseValid_ = true;
+    gpsFresh_ = true;
+    drActive_ = false;
+    headingValid_ = true;
+    lat_ = simLat_; lon_ = simLon_;
+    speedKmh_ = simSpeedKmh_;
+    headingDeg_ = norm360(simHeadingDeg_);
+    turnRateDps_ = 0.0f;
+    hdop_ = 1.0f;
+    fixAgeMs_ = 0;
+    still_ = simSpeedKmh_ < 0.1f;
+    lastUpdateUs_ = micros();
+    return;
+  }
   // ---- 1. Time step ----
   uint32_t us = micros();
   float dt = lastUpdateUs_ ? (float)(us - lastUpdateUs_) * 1e-6f : 0.01f;

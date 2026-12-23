@@ -97,7 +97,7 @@ Roads are needed for routing and voice turn prompts.
 1. From the home screen, press `3` for **Roads for an area**.
 2. Pick the centre in the same way as for tiles.
 3. Pick a radius with `,` and `/`:
-   - **1 km** or **3 km**: detailed streets plus main roads. Best for walking.
+   - **1 km** or **3 km**: detailed streets, footpaths and park paths, plus main roads. Best for walking.
    - **10 km, 25 km, or 50 km**: main roads only (motorways and A roads). Good for longer trips, but not local footpaths.
 4. Press `Enter` to download. Press `Tab` to stop.
 
