@@ -1595,7 +1595,15 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         float tp = etaMode == 2 ? 30.0f : 12.0f;
         return tp * (float)((1.0 - cs) * 0.5);
       };
+      // Pass 1 starts the forward side from every node within 150 m (detailed
+      // streets), but seeds the backward side from the same goal nodes as
+      // pass 0. If the backward side reached no new node in pass 0, it will do
+      // the same in pass 1 (the goal cannot be entered by any allowed edge),
+      // so pass 1 can be skipped. Same result, less work.
+      bool skipPass1 = false;
       for (int pass = 0; pass < 2 && !ok && !forwardOnlyTier; pass++) {
+        if (pass == 1 && skipPass1) break;
+        bool bwdMoved = false;
         meetNode = -1; meetCost = 1e30f;
         hSize[0] = hSize[1] = 0;
         for (int i = 0; i < locCnt; i++) {
@@ -1682,6 +1690,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
               for (uint16_t i = 0; i < ec; i++) {
                 int v = findLocal(eb[i].to);
                 if (v < 0) continue;
+                if (locNodes[v].edgeCnt <= 1) continue;  // dead end: only a seed can be here
                 if (!edgeAllowed(eb[i].pad, etaMode)) continue;
                 float ng = (float)locG[u] + edgeCostM(eb[i].pad, eb[i].distM, etaMode) + turnExtra(locParent[u], u, v);
                 if (ng < (float)locG[v] && ng < 65534.0f) {
@@ -1696,10 +1705,12 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
             for (uint32_t ri = revOff[u]; ri < revOff[u + 1]; ri++) {
               int p = (int)(revE[ri].from & 0x1FFF);
               if (p < 0) continue;
+              if (locNodes[p].edgeCnt <= 1) continue;  // dead end: only a seed can be here
               float ng = (float)locGB[u] + (float)revE[ri].cost + turnExtra(p, u, locParentB[u]);
               if (ng < (float)locGB[p] && ng < 65534.0f) {
                 locGB[p] = (uint16_t)lroundf(ng); locParentB[p] = (int16_t)u;
                 g_cls[nLoc + p] = (uint8_t)(revE[ri].from >> 13);
+                bwdMoved = true;
                 hReopen(1, p);
                 considerMeet(p);
               }
@@ -1716,10 +1727,12 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                 if (!edgeAllowed(eb[i].pad, etaMode)) continue;
                 int p = findLocal(eb[i].to);
                 if (p < 0) continue;
+                if (locNodes[p].edgeCnt <= 1) continue;  // dead end: only a seed can be here
                 float ng = (float)locGB[u] + edgeCostM(eb[i].pad, eb[i].distM, etaMode) + turnExtra(p, u, locParentB[u]);
                 if (ng < (float)locGB[p] && ng < 65534.0f) {
                   locGB[p] = (uint16_t)lroundf(ng); locParentB[p] = (int16_t)u;
                   g_cls[nLoc + p] = (uint8_t)roadClass(eb[i].pad);
+                  bwdMoved = true;
                   hReopen(1, p);
                   considerMeet(p);
                 }
@@ -1732,6 +1745,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           }
         }
         if (meetNode >= 0 && meetCost < 1e29f) ok = true;
+        if (!ok && pass == 0 && tightSeed && !bwdMoved) skipPass1 = true;
       }
 
       if (ok && meetNode < 0) {
@@ -3925,6 +3939,10 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
   auto turnDir = [](int k) -> int {
     return (k == NAV_SLIGHT_R || k == NAV_RIGHT || k == NAV_SHARP_R) ? 1 : -1;
   };
+  // A keep/bear hint (not a real turn).
+  auto isKeepKind = [](int k) -> bool {
+    return k == NAV_SLIGHT_L || k == NAV_SLIGHT_R;
+  };
   auto leadBend = [&](int j, int jKind, int &kOut, int &kindOut, double &toJ) -> bool {
     double back = 0.0;
     int lo = j;
@@ -4008,12 +4026,19 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
         // Two opposite turns on a short link also keep the tail.
         int k0 = turnAt(q0, q0);
         if (k0 != NAV_NONE) {
-          bool opposite = false;
+          // Keep the tail for a second, opposite move only when at least one
+          // of the two moves is a real turn (a short link between two real
+          // turns). Two opposite keep hints (left then right) at one junction
+          // cluster are not two moves: the corner was measured at two nodes
+          // of the same junction. Skip the tail so it gives no second, 
+          // opposite prompt.
+          bool oppositeReal = false;
           for (int r = j; r <= eEnd; r++) {
             int kr = turnAt(r, r);
-            if (kr != NAV_NONE && turnDir(kr) != turnDir(k0)) { opposite = true; break; }
+            if (kr != NAV_NONE && turnDir(kr) != turnDir(k0) &&
+                (!isKeepKind(k0) || !isKeepKind(kr))) { oppositeReal = true; break; }
           }
-          if (!opposite) { j = eEnd; continue; }
+          if (!oppositeReal) { j = eEnd; continue; }
         }
       }
     }
@@ -4072,7 +4097,11 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
       k = turnAt(j, j2);
       kEnd = (kStart != NAV_NONE) ? turnAt(j2, j2) : NAV_NONE;
     }
-    if (kStart != NAV_NONE && kEnd != NAV_NONE && turnDir(kStart) != turnDir(kEnd)) {
+    // Two opposite keep hints at one short cluster are one corner, not two
+    // moves. Only split into two prompts when at least one move is a real
+    // turn (or both keep hints point the same way).
+    if (kStart != NAV_NONE && kEnd != NAV_NONE && turnDir(kStart) != turnDir(kEnd) &&
+        !(isKeepKind(kStart) && isKeepKind(kEnd))) {
       uint8_t ninCls = activeRoute[j2].cls;
       uint8_t noutCls = (j2 + 1 < n) ? activeRoute[j2 + 1].cls : 0;
       uint8_t nctx = CTX_NONE;
