@@ -25,7 +25,7 @@ OUT = "/home/obot101ai/m5burner-cover.png"
 PHOTO = "/home/obot101ai/IMG_2766.JPG"
 
 # Display panel in the 6000 x 4000 photo.
-PANEL = (2366, 1400, 4282, 2574)
+PANEL = (2382, 1560, 4198, 2424)
 
 W, H = 1600, 900
 M = 84
@@ -44,10 +44,12 @@ def make_bg():
 def screen_img(target_w):
     im = Image.open(PHOTO).convert("RGB").crop(PANEL)
     # Lift the dark screen photo a little, keep colours clean.
-    lut = [int(((v / 255.0) ** 0.86) * 255) for v in range(256)]
+    # Crush the dark display background to black so it blends into the scene.
+    lo, hi = 26, 238
+    lut = [int(max(0.0, min(1.0, (v - lo) / (hi - lo))) ** 0.88 * 255) for v in range(256)]
     im = im.point(lut * 3)
     im = ImageEnhance.Color(im).enhance(1.12)
-    im = ImageEnhance.Contrast(im).enhance(1.08)
+    im = ImageEnhance.Contrast(im).enhance(1.04)
     im = ImageEnhance.Brightness(im).enhance(1.04)
     ratio = target_w / im.size[0]
     im = im.resize((target_w, int(round(im.size[1] * ratio))), Image.LANCZOS)
@@ -55,7 +57,7 @@ def screen_img(target_w):
     return im
 
 
-def feather_mask(size, inset=26, blur=30, radius=30):
+def feather_mask(size, inset=0, blur=14, radius=26):
     m = Image.new("L", size, 0)
     ImageDraw.Draw(m).rounded_rectangle(
         (inset, inset, size[0] - inset - 1, size[1] - inset - 1),
@@ -67,10 +69,10 @@ def main():
     bg = make_bg()
 
     # ---- real screen on the right (blended, big) ------------------------
-    scr = screen_img(1000)
+    scr = screen_img(900)
     sw, sh = scr.size
-    px = W - sw + 40           # right edge bleeds off the canvas a little
-    py = 236
+    px = W - 52 - sw           # clean cutout of the display, fully in frame
+    py = (H - sh) // 2 + 4
 
     lit = Image.new("RGB", (W, H), (0, 0, 0))
     lit.paste(scr, (px, py))
@@ -106,11 +108,11 @@ def main():
     draw_track(d, (x, ty), "PocketPilot", f1, YELLOW + (255,), tracking=-2)
 
     y = ty + size + 34
-    d.text((M, y), "Your city in your pocket.", font=F_REG(40), fill=SOFT + (255,))
-    y += 54
-    d.text((M, y), "No phone. No signal. No cloud.", font=F_REG(34), fill=MUTED + (255,))
-    y += 74
-    d.text((M, y), "It talks you through the walk.", font=F_BOLD(34), fill=YELLOW + (255,))
+    d.text((M, y), "Your city in your pocket.", font=F_REG(38), fill=SOFT + (255,))
+    y += 52
+    d.text((M, y), "No phone. No signal. No cloud.", font=F_REG(32), fill=MUTED + (255,))
+    y += 70
+    d.text((M, y), "It talks you through the walk.", font=F_BOLD(30), fill=YELLOW + (255,))
 
     # feature pills
     fnt = F_MONO(22)
