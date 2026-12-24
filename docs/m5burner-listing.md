@@ -9,7 +9,7 @@ All files are in the Linux root folder `/` and on the release page.
 | File | Root path | Use |
 |---|---|---|
 | Firmware package | `/O-NAV-merged.bin` | Upload in the **Firmware package** field. |
-| Cover image | `/m5burner-cover.png` | Upload in the **Cover** field, if one is shown. 1600×900, 450 KB. Real O-NAV screen photo (turn prompt), cut out and blended into a dark background. |
+| Cover image | `/m5burner-cover.png` | Upload in the **Cover** field, if one is shown. 1600×900, 900 KB. Two real O-NAV screen photos (the live map, and the turn prompt) cut out and blended into a dark background. |
 | Four-screen collage | `/screen-collage.png` | Upload as a gallery image, or use in the description. 1600×900, 274 KB. |
 | Screen images | `/screen-map.png`, `/screen-direction.png`, `/screen-home.png`, `/screen-saved.png` | Extra gallery images if the form has room. |
 | Poster | `/poster-6-device-map.jpg` | Optional gallery or promo image. A rendered Cardputer ADV body with a real O-NAV screen. Label it as a mockup. 1600×2400, 393 KB. |
@@ -42,16 +42,30 @@ Pick **Cardputer-Adv** only. Do not pick the original Cardputer.
 
 **Firmware description** (use Markdown mode; replace any existing text with this one copy)
 ```markdown
-O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offline GPS navigator. No phone, no mobile data, no cloud.
+O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offline GPS navigator that talks you through the walk. No phone, no mobile data, no cloud.
+
+**v1.1.0 is the biggest update yet.** Voice prompts are new and much clearer, routes are smarter, and the walk dot now follows your real steps. If you tried an older build, this is the one to install.
+
+**New and improved in v1.1.0**
+- **All-new voice prompts (220 clips):** the route starts by saying your compass heading ("Head north"). Forks, junctions and short back-to-back turns get proper wording. Shallow turns get "Keep right" or "Slight right". Every "Now" prompt follows your speed, and a beep marks each turn you pass. The ETA is spoken with the time ("Estimated arrival time", then the time).
+- **Smarter routes:** the router skips dead ends and pass-through loops. Large city routes and long trips are handled better, even when memory is tight.
+- **Steadier walk dot:** the step length learns your stride. The dot follows your walk path and holds the route at junctions instead of jumping.
+- **More reliable Sync downloads:** every request has a time limit (no frozen screen), and a plain HTTP mirror is tried first.
+- **Search safety:** a bad place record is skipped and can never send you to a wrong place.
+
+**Everything O-NAV does**
+- Offline street maps with zoom Z2–Z19 on the SD card. A missing zoom is filled from the parent tile, so the map is never blank.
+- Offline place search, **Near me**, **Home**, **Work**, saved places, and recent trips.
+- Walk, Cycle, and Drive modes, each with its own speed, timing, and prompts.
+- Spoken turn-by-turn guidance: distance prompts, "Turn left. Now.", "Turn left, then turn right.", "Keep left at the fork.", "Cross the road.", Cycle path prompts, "Off route.", "Rerouting.", "Back on route.", and spoken ETA.
+- Walk-friendly cues for footpath entries, park forks, and smooth curves (no false turns).
+- Live heading and speed from GPS plus the built-in motion sensor. Short dead reckoning bridges a brief GPS drop.
+- Pocket-friendly: auto-sleep, a dim screen that wakes before a manoeuvre, and double-tap to repeat the prompt.
+- Sky plot and info pages: satellites, signal strength, altitude, speed, heading, battery, SD status.
+- Dark interface with a bright yellow accent. Night mode changes at sunset and sunrise.
+- Companion O-NAV-Sync app downloads map tiles, places, and roads over WiFi to the same SD card.
 
 **New users:** O-NAV works best with [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html), the Cardputer app menu. Install M5Launcher first, then install O-NAV and O-NAV-Sync from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0). This WebBurner file is the main O-NAV app for direct USB flashing. It does not include O-NAV-Sync, `voice.pak`, or maps.
-
-- Offline street maps with zoom Z2–Z19 on the SD card
-- Offline place search, Near me, Home, Work, saved places, and recents
-- Walking, cycling, and driving modes
-- Spoken turn-by-turn prompts and hands-free pocket use
-- Auto-sleep, dim wake before a manoeuvre, and pocket double-tap to repeat the prompt
-- Companion O-NAV-Sync app downloads map tiles, places, and roads over WiFi to the same SD card
 
 **Hardware:** M5Stack Cardputer ADV, the **M5Stack Cap LoRa-1262 GNSS cap (required for live GPS, routing, and voice guidance)**, a FAT32 microSD card, and a 2.4 GHz WiFi network for the Sync download step. Without the Cap LoRa-1262, the map, search, and saved places still work, but there is no live position, routing, or voice guidance. O-NAV does not navigate without the GPS cap.
 
@@ -80,7 +94,7 @@ https://github.com/1Captain101/pocketpilot
 
 **Version description**
 ```
-Version 1.1.0: clearer voice prompts (start heading, junction wording, 220 clips), better city and long routes, steadier walk dot on paths, and more reliable Sync downloads.
+Version 1.1.0: big update. New and much clearer voice prompts (start heading, junction wording, 220 clips), smarter routes, a steadier walk dot, and more reliable Sync downloads.
 ```
 
 **Firmware package**

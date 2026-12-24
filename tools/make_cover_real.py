@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Build the M5Burner cover (1600 x 900, landscape) from the real device photo.
+"""Build the M5Burner cover (1600 x 900, landscape) from the real device photos.
 
-Uses /home/obot101ai/IMG_2766.JPG (real Cardputer ADV screen showing the
-"Turn right in 130yd" prompt). The screen is cropped, graded, made large and
-blended into the dark background with a feathered mask and a soft glow.
+Uses /home/obot101ai/IMG_2765.JPG (real Cardputer ADV screen showing the live
+map, route line and places) as the big screen, plus tools/assets/screen_prompt.png
+(the real "Turn right in 130yd" screen, kept from the first real-screen cover)
+as a smaller inset. Both screens are graded, feathered and blended into a dark
+background with a soft glow.
 
 Output: /home/obot101ai/m5burner-cover.png
 Requires: pillow
@@ -12,7 +14,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageChops, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageEnhance, ImageChops
 import make_posters as base
 from make_posters import (
     YELLOW, GREEN, CYAN, WHITE, SOFT, MUTED,
@@ -22,10 +24,11 @@ from make_cover import add_glow
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = "/home/obot101ai/m5burner-cover.png"
-PHOTO = "/home/obot101ai/IMG_2766.JPG"
+PHOTO = "/home/obot101ai/IMG_2765.JPG"
+PROMPT = os.path.join(HERE, "assets", "screen_prompt.png")
 
-# Display panel in the 6000 x 4000 photo.
-PANEL = (2382, 1560, 4198, 2424)
+# Display panel in the 6000 x 4000 photo (map screen, bottom debug line cropped).
+PANEL = (2034, 1378, 4054, 2486)
 
 W, H = 1600, 900
 M = 84
@@ -41,12 +44,14 @@ def make_bg():
     return im
 
 
-def screen_img(target_w):
-    im = Image.open(PHOTO).convert("RGB").crop(PANEL)
+def screen_img(src, target_w, lo=26, hi=238, gamma=0.88):
+    if isinstance(src, str):
+        im = Image.open(src).convert("RGB")
+    else:
+        im = src.convert("RGB")
     # Lift the dark screen photo a little, keep colours clean.
     # Crush the dark display background to black so it blends into the scene.
-    lo, hi = 26, 238
-    lut = [int(max(0.0, min(1.0, (v - lo) / (hi - lo))) ** 0.88 * 255) for v in range(256)]
+    lut = [int(max(0.0, min(1.0, (v - lo) / (hi - lo))) ** gamma * 255) for v in range(256)]
     im = im.point(lut * 3)
     im = ImageEnhance.Color(im).enhance(1.12)
     im = ImageEnhance.Contrast(im).enhance(1.04)
@@ -65,28 +70,56 @@ def feather_mask(size, inset=0, blur=14, radius=26):
     return m.filter(ImageFilter.GaussianBlur(blur))
 
 
-def main():
-    bg = make_bg()
-
-    # ---- real screen on the right (blended, big) ------------------------
-    scr = screen_img(900)
+def blend_screen(base_img, scr, px, py, blur=14, radius=26,
+                 glow_amt=0.50, mid_amt=0.35, shadow=False, opaque=False):
     sw, sh = scr.size
-    px = W - 52 - sw           # clean cutout of the display, fully in frame
-    py = (H - sh) // 2 + 4
-
     lit = Image.new("RGB", (W, H), (0, 0, 0))
     lit.paste(scr, (px, py))
     mask_full = Image.new("L", (W, H), 0)
-    mask_full.paste(feather_mask((sw, sh)), (px, py))
+    mask_full.paste(feather_mask((sw, sh), blur=blur, radius=radius), (px, py))
     masked = Image.composite(lit, Image.new("RGB", (W, H), (0, 0, 0)), mask_full)
 
+    if shadow:
+        sh_mask = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(sh_mask).rounded_rectangle(
+            (px - 6, py + 10, px + sw + 6, py + sh + 18), radius=radius, fill=190)
+        sh_mask = sh_mask.filter(ImageFilter.GaussianBlur(26))
+        shadow_layer = Image.new("RGB", (W, H), (0, 0, 0))
+        base_img = Image.composite(shadow_layer, base_img, sh_mask).convert("RGBA")
+
+    out = base_img.convert("RGB")
     glow = masked.filter(ImageFilter.GaussianBlur(70))
     mid = masked.filter(ImageFilter.GaussianBlur(22))
-    out = bg.convert("RGB")
-    out = ImageChops.screen(out, ImageEnhance.Brightness(glow).enhance(0.50))
-    out = ImageChops.screen(out, ImageEnhance.Brightness(mid).enhance(0.35))
-    out = ImageChops.screen(out, masked)
-    base_img = out.convert("RGBA")
+    out = ImageChops.screen(out, ImageEnhance.Brightness(glow).enhance(glow_amt))
+    out = ImageChops.screen(out, ImageEnhance.Brightness(mid).enhance(mid_amt))
+    if opaque:
+        # The inset must hide the map under it, so paste it with its mask.
+        layer = masked.convert("RGBA")
+        layer.putalpha(mask_full)
+        out = Image.alpha_composite(out.convert("RGBA"), layer).convert("RGB")
+    else:
+        out = ImageChops.screen(out, masked)
+    return out.convert("RGBA")
+
+
+def main():
+    bg = make_bg()
+
+    # ---- real map screen on the right (blended, big) --------------------
+    map_scr = screen_img(Image.open(PHOTO).crop(PANEL), 880)
+    mw, mh = map_scr.size                    # 880 x 476
+    mpx = W - 52 - mw                        # 668
+    mpy = 232
+    base_img = blend_screen(bg, map_scr, mpx, mpy, blur=14, radius=26,
+                            glow_amt=0.50, mid_amt=0.35)
+
+    # ---- real turn-prompt screen below the map, right aligned ----------
+    prompt_scr = screen_img(PROMPT, 390, lo=40, hi=238, gamma=0.95)
+    pw, ph = prompt_scr.size                 # 390 x 185
+    ppx = W - 52 - pw                        # 1158
+    ppy = 714
+    base_img = blend_screen(base_img, prompt_scr, ppx, ppy, blur=10, radius=18,
+                            glow_amt=0.32, mid_amt=0.22, shadow=True, opaque=True)
 
     # ---- left column ------------------------------------------------------
     base.pill(base_img, (M, 56), "OFFLINE GPS · M5STACK CARDPUTER ADV", F_MONO(22),
