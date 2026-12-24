@@ -14,17 +14,16 @@
 
 namespace {
 
-const int MAX_N = 8000;
-const int MAX_ED = 20000;  // directed edges (about 10000 undirected)
-const int MAX_WAY_PTS = 1200;
-const int HT_SIZE = 16384;  // power of two
+// Graph caps for a full-size build, and a smaller set when free RAM is low.
+struct Caps { int maxN, maxEd, maxWay, htSize; };
+static const Caps CAPS_FULL = {6000, 12000, 1000, 16384};
+static const Caps CAPS_SMALL = {4000, 8000, 700, 8192};
 
-// Node: 8 bytes. lat/lon are stored as int16 offsets from base, in 2e-5 deg
+// Node: 6 bytes. lat/lon are stored as int16 offsets from base, in 2e-5 deg
 // units (about 2.2 m, range about 70 km around the base).
 struct __attribute__((packed)) BNode {
   int16_t la, lo;
   int16_t head;
-  uint16_t cnt;
 };
 // Edge: 6 bytes. toCls = node index (low 13 bits) + road class (high 3 bits).
 // dflags = distance in metres (low 14 bits, max 16383) + bit14 no entry this
@@ -195,10 +194,11 @@ struct Builder {
   BNode *nodes = nullptr;
   BEdge *edges = nullptr;
   uint16_t *ht = nullptr;
+  Pt *way = nullptr;
+  int maxN = 0, maxEd = 0, maxWay = 0, htSize = 0;
   uint16_t nNodes = 0;
   uint16_t nEdges = 0;
   bool full = false;
-  Pt *way = nullptr;
   double baseLat = 0, baseLon = 0;
   bool baseSet = false;
 };
@@ -211,15 +211,18 @@ void freeBuilder(Builder &b) {
   b.nodes = nullptr; b.edges = nullptr; b.ht = nullptr; b.way = nullptr;
 }
 
-bool initBuilder(Builder &b) {
-  b.nodes = (BNode *)malloc(sizeof(BNode) * MAX_N);
-  b.edges = (BEdge *)malloc(sizeof(BEdge) * MAX_ED);
-  b.ht = (uint16_t *)malloc(sizeof(uint16_t) * HT_SIZE);
-  b.way = (Pt *)malloc(sizeof(Pt) * MAX_WAY_PTS);
+bool initBuilder(Builder &b, const Caps &c) {
+  memset(&b, 0, sizeof(b));
+  b.maxN = c.maxN; b.maxEd = c.maxEd; b.maxWay = c.maxWay; b.htSize = c.htSize;
+  // Allocate the largest block first so the heap stays unfragmented.
+  b.edges = (BEdge *)malloc(sizeof(BEdge) * b.maxEd);
+  b.nodes = (BNode *)malloc(sizeof(BNode) * b.maxN);
+  b.ht = (uint16_t *)malloc(sizeof(uint16_t) * b.htSize);
+  b.way = (Pt *)malloc(sizeof(Pt) * b.maxWay);
   if (!b.nodes || !b.edges || !b.ht || !b.way) { freeBuilder(b); return false; }
-  for (int i = 0; i < MAX_WAY_PTS; i++) b.way[i].key = 0xFFFFFFFFu;
-  memset(b.ht, 0, sizeof(uint16_t) * HT_SIZE);
-  for (int i = 0; i < MAX_N; i++) { b.nodes[i].head = -1; b.nodes[i].cnt = 0; b.nodes[i].la = b.nodes[i].lo = 0; }
+  for (int i = 0; i < b.maxWay; i++) b.way[i].key = 0xFFFFFFFFu;
+  memset(b.ht, 0, sizeof(uint16_t) * b.htSize);
+  for (int i = 0; i < b.maxN; i++) { b.nodes[i].head = -1; b.nodes[i].la = b.nodes[i].lo = 0; }
   b.nNodes = b.nEdges = 0;
   b.baseSet = false;
   b.full = false;
@@ -240,22 +243,21 @@ int getNode(Builder &b, float lat, float lon) {
   // maps to the same node and ways connect.
   int32_t la = qcoord((float)(b.baseLat + (double)dla * 2e-5));
   int32_t lo = qcoord((float)(b.baseLon + (double)dlo * 2e-5));
-  uint32_t h = ((uint32_t)la * 2654435761u ^ (uint32_t)lo * 40503u) & (HT_SIZE - 1);
-  for (int probe = 0; probe < HT_SIZE; probe++) {
+  uint32_t h = ((uint32_t)la * 2654435761u ^ (uint32_t)lo * 40503u) & (uint32_t)(b.htSize - 1);
+  for (int probe = 0; probe < b.htSize; probe++) {
     uint16_t v = b.ht[h];
     if (v == 0) {
-      if (b.nNodes >= MAX_N) { b.full = true; return -1; }
+      if (b.nNodes >= b.maxN) { b.full = true; return -1; }
       uint16_t idx = b.nNodes++;
       b.nodes[idx].la = (int16_t)dla;
       b.nodes[idx].lo = (int16_t)dlo;
       b.nodes[idx].head = -1;
-      b.nodes[idx].cnt = 0;
       b.ht[h] = (uint16_t)(idx + 1);
       return idx;
     }
     uint16_t idx = (uint16_t)(v - 1);
     if (qcoord((float)nodeLat(b, idx)) == la && qcoord((float)nodeLon(b, idx)) == lo) return idx;
-    h = (h + 1) & (HT_SIZE - 1);
+    h = (h + 1) & (uint32_t)(b.htSize - 1);
   }
   b.full = true;
   return -1;
@@ -271,14 +273,13 @@ void addDir(Builder &b, uint16_t u, uint16_t v, uint16_t d, int cls, bool noEntr
       return;
     }
   }
-  if (b.nEdges >= MAX_ED) { b.full = true; return; }
+  if (b.nEdges >= b.maxEd) { b.full = true; return; }
   int16_t ei = (int16_t)b.nEdges++;
   if (d > DF_DIST_MASK) d = DF_DIST_MASK;
   b.edges[ei].toCls = (uint16_t)(v | (((uint16_t)cls & 7) << 13));
   b.edges[ei].next = b.nodes[u].head;
   b.edges[ei].dflags = (uint16_t)(d | (noEntry ? DF_NO_ENTRY : 0) | (noCar ? DF_NO_CAR : 0));
   b.nodes[u].head = ei;
-  b.nodes[u].cnt++;
 }
 
 // Add a way with point simplification: keep way ends, a point every stepM,
@@ -371,7 +372,7 @@ void parseNodeIds(Reader &r, Builder &b, int &cnt) {
   for (;;) {
     double id = readNum(r);
     if (r.err) return;
-    if (cnt < MAX_WAY_PTS) {
+    if (cnt < b.maxWay) {
       b.way[cnt].key = juncIdx(id);
       cnt++;
     }
@@ -414,7 +415,7 @@ void parseGeometry(Reader &r, Builder &b, int &cnt) {
         return;
       }
     }
-    if (cnt < MAX_WAY_PTS) {
+    if (cnt < b.maxWay) {
       b.way[cnt].lat = (float)lat;
       b.way[cnt].lon = (float)lon;
       cnt++;
@@ -531,7 +532,9 @@ bool writeRoadFile(const char *outPath, Builder &b) {
   for (uint32_t i = 0; i < nn; i++) {
     uint8_t rec[16];
     float la = (float)nodeLat(b, (int)i), lo = (float)nodeLon(b, (int)i);
-    uint16_t cnt = b.nodes[i].cnt, pad = 0;
+    uint16_t cnt = 0;
+    for (int e = b.nodes[i].head; e >= 0; e = b.edges[e].next) cnt++;
+    uint16_t pad = 0;
     memcpy(rec, &la, 4);
     memcpy(rec + 4, &lo, 4);
     memcpy(rec + 8, &off, 4);
@@ -565,7 +568,7 @@ bool buildRoadFileFromOverpass(const char *jsonPath, bool loOnly, const char *ou
                                uint32_t &outEdges, double stepM) {
   outNodes = outEdges = 0;
   Builder b;
-  if (!initBuilder(b)) { freeBuilder(b); return false; }
+  if (!initBuilder(b, CAPS_FULL) && !initBuilder(b, CAPS_SMALL)) { freeBuilder(b); return false; }
   if (stepM <= 0.0) stepM = loOnly ? 100.0 : 35.0;
   memset(juncBits, 0, sizeof(juncBits));
   buildGraphPass(jsonPath, loOnly, b, stepM, -1);

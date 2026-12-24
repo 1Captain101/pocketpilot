@@ -78,10 +78,12 @@ static int jobMode = 0;
 static const int PRADII[] = {1000, 2000, 3000, 5000, 10000};
 static const int NPRAD = 5;
 static const char *PRAD_OPTS[] = {"1km", "2km", "3km", "5km", "10km"};
-// Roads: 1-3 km also saves detailed streets; 10 km+ saves main roads only.
-static const int RRADII[] = {1000, 3000, 10000, 25000, 50000};
-static const char *RRAD_OPTS[] = {"1km", "3km", "10km", "25km", "50km"};
-static const int NRRAD = 5;
+// Roads: 1-3 km also saves detailed streets; 10 km saves main roads only.
+// Larger areas are left out: the OpenStreetMap answer is too big for the
+// device (10 km is about 16 MB, 50 km about 60 MB).
+static const int RRADII[] = {1000, 3000, 10000};
+static const char *RRAD_OPTS[] = {"1km", "3km", "10km"};
+static const int NRRAD = 3;
 static int pRadIdx = 0;
 static char prunMsg[64] = "";
 static uint32_t prunStartMs = 0;
@@ -497,57 +499,84 @@ static bool overpassGet(Client &c, const char *host, const String &path, const c
   SD.remove(tmpPath);
   File f = SD.open(tmpPath, FILE_WRITE);
   if (!f) { codeOut = -5; return false; }
-  uint32_t bodyEnd = millis() + 30000;
+  // Road answers can be many megabytes (10 km of main roads is about 16 MB).
+  // Use a stall timeout that resets on every new block of data, not a fixed
+  // total deadline, so a slow but working link can finish.
+  const uint32_t STALL_MS = 25000;
+  const uint32_t HARD_MS = 15ul * 60 * 1000;
+  uint32_t hardEnd = millis() + HARD_MS;
+  uint32_t lastData = millis();
+  uint32_t lastMsg = millis();
+  auto stallEnd = [&]() -> uint32_t {
+    uint32_t d = lastData + STALL_MS;
+    return d < hardEnd ? d : hardEnd;
+  };
+  const char *recvLabel = (jobMode == 2) ? "Receiving roads" : "Receiving places";
+  auto noteData = [&](long total) {
+    lastData = millis();
+    if (lastData - lastMsg >= 700) {
+      lastMsg = lastData;
+      snprintf(prunMsg, sizeof(prunMsg), "%s %.1f MB", recvLabel, total / 1048576.0);
+      drawPrun();
+    }
+  };
   long total = 0;
-  bool ok = false;
+  bool complete = false;
+  bool writeErr = false;
   if (chunked) {
-    while (millis() < bodyEnd) {
-      if (!readLine(c, line, bodyEnd)) break;
+    while (millis() < hardEnd) {
+      uint32_t hl = millis() + 10000;
+      if (hl > hardEnd) hl = hardEnd;
+      if (!readLine(c, line, hl)) break;
       line.trim();
       if (!line.length()) continue;
       long sz = strtol(line.c_str(), nullptr, 16);
-      if (sz <= 0) { ok = true; break; }  // last chunk
+      if (sz <= 0) { complete = true; break; }  // last chunk
       long left = sz;
       uint8_t buf[1024];
       bool bad = false;
       while (left > 0) {
         int want = left > (long)sizeof(buf) ? (int)sizeof(buf) : (int)left;
-        int n = waitRead(c, buf, want, bodyEnd);
+        int n = waitRead(c, buf, want, stallEnd());
         if (n <= 0) { bad = true; break; }
-        f.write(buf, n);
+        if (f.write(buf, n) != n) { writeErr = true; bad = true; break; }
         total += n;
         left -= n;
+        noteData(total);
       }
       if (bad) break;
       uint8_t crlf[2];
-      if (!readExact(c, crlf, 2, bodyEnd)) break;
+      if (!readExact(c, crlf, 2, stallEnd())) break;
+      lastData = millis();
     }
   } else {
     uint8_t buf[1024];
-    while (millis() < bodyEnd) {
+    while (millis() < hardEnd) {
       long remain = contentLen >= 0 ? contentLen - total : (long)sizeof(buf);
-      if (remain <= 0) { ok = true; break; }
+      if (remain <= 0) { complete = true; break; }
       int want = remain > (long)sizeof(buf) ? (int)sizeof(buf) : (int)remain;
-      int n = waitRead(c, buf, want, bodyEnd);
-      if (n == -1) { ok = contentLen < 0 || total >= contentLen; break; }
+      int n = waitRead(c, buf, want, stallEnd());
+      if (n == -1) { complete = contentLen < 0; break; }
       if (n <= 0) break;
-      f.write(buf, n);
+      if (f.write(buf, n) != n) { writeErr = true; break; }
       total += n;
+      noteData(total);
     }
   }
   f.close();
   codeOut = 200;
-  if (total > 100) {
+  bool ok = complete && !writeErr && total > 100;
+  if (ok) {
     File g = SD.open(tmpPath, FILE_READ);
     if (g) {
       char ch = 0;
       g.read((uint8_t *)&ch, 1);
       g.close();
-      if (ch == '{') ok = true;
-    }
+      if (ch != '{') ok = false;
+    } else ok = false;
   }
   if (!ok) {
-    codeOut = millis() >= bodyEnd ? -3 : -4;
+    codeOut = writeErr ? -6 : (millis() >= hardEnd ? -3 : -4);
     SD.remove(tmpPath);
   }
   return ok;
@@ -653,6 +682,24 @@ static void addRoadIndex(double lat, double lon, int radiusM, const char *tier, 
   o.close();
 }
 
+// Free the WiFi buffers while the road graph is built. The graph needs about
+// 150 KB of RAM and the WiFi stack holds 40-60 KB that we can use instead.
+// Connect again before the next download.
+static void wifiOff() {
+  resetHttp();
+  if (WiFi.status() == WL_CONNECTED) WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  delay(150);
+}
+
+// Wait before a retry. The Overpass mirror asks for a longer pause on HTTP 429.
+static void retryWait() {
+  int secs = (lastHttpCode == 429) ? 120 : 20;
+  snprintf(prunMsg, sizeof(prunMsg), "HTTP %d, wait %ds...", lastHttpCode, secs);
+  drawPrun();
+  for (int d = 0; d < secs * 10 && !taskStop; d++) delay(100);
+}
+
 static void roadsTask(void *arg) {
   (void)arg;
   doneMode = 2;
@@ -697,37 +744,39 @@ static void roadsTask(void *arg) {
       snprintf(prunMsg, sizeof(prunMsg), "Detailed roads... try %d/2", attempt + 1);
       drawPrun();
       got = fetchOverpassRoads(jobLat, jobLon, 1000, false, tmp, lastHttpCode);
-      if (!got && !taskStop) {
-        snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
-        drawPrun();
-        for (int d = 0; d < 20 && !taskStop; d++) delay(100);
-      }
+      if (!got && !taskStop) retryWait();
     }
     if (got && taskStop) { okH = false; SD.remove(tmp); }
     else if (got) {
       snprintf(prunMsg, sizeof(prunMsg), "Building detailed roads...");
       drawPrun();
+      wifiOff();
       okH = buildRoadFileFromOverpass(tmp, false, hiPath, nH, eH, 35.0);
       SD.remove(tmp);
     }
   }
   // 2. major roads, larger radius
   got = false;
-  for (int attempt = 0; attempt < 2 && !got && !taskStop; attempt++) {
-    snprintf(prunMsg, sizeof(prunMsg), "Main roads... try %d/2", attempt + 1);
+  if (!taskStop) {
+    snprintf(prunMsg, sizeof(prunMsg), "Connecting WiFi...");
     drawPrun();
-    got = fetchOverpassRoads(jobLat, jobLon, roadRad, true, tmp, lastHttpCode);
-    if (!got && !taskStop) {
-      snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
-      drawPrun();
-      for (int d = 0; d < 20 && !taskStop; d++) delay(100);
+    if (connectWifi()) {
+      for (int attempt = 0; attempt < 2 && !got && !taskStop; attempt++) {
+        snprintf(prunMsg, sizeof(prunMsg), "Main roads... try %d/2", attempt + 1);
+        drawPrun();
+        got = fetchOverpassRoads(jobLat, jobLon, roadRad, true, tmp, lastHttpCode);
+        if (!got && !taskStop) retryWait();
+      }
+    } else {
+      lastHttpCode = -1;
     }
   }
   if (got && taskStop) { okL = false; SD.remove(tmp); }
   else if (got) {
     snprintf(prunMsg, sizeof(prunMsg), "Building main roads...");
     drawPrun();
-    double stepM = roadRad >= 50000 ? 700.0 : (roadRad >= 25000 ? 350.0 : (roadRad >= 10000 ? 150.0 : 80.0));
+    wifiOff();
+    double stepM = roadRad >= 10000 ? 150.0 : 80.0;
     okL = buildRoadFileFromOverpass(tmp, true, loPath, nL, eL, stepM);
     SD.remove(tmp);
   }
@@ -750,8 +799,7 @@ static void roadsTask(void *arg) {
     snprintf(doneMsg, sizeof(doneMsg), "OpenStreetMap HTTP %d or low RAM", lastHttpCode);
     doneOk = false;
   }
-  resetHttp();
-  if (WiFi.status() != WL_CONNECTED) WiFi.setAutoReconnect(false);
+  wifiOff();
   dirty = true;
   state = ST_DONE;
   vTaskDelete(NULL);
@@ -796,11 +844,7 @@ static void prunTask(void *arg) {
     snprintf(prunMsg, sizeof(prunMsg), "Asking OpenStreetMap... try %d/2", attempt + 1);
     drawPrun();
     got = fetchOverpass(jobLat, jobLon, PRADII[pRadIdx], tmpJson, lastHttpCode);
-    if (!got && !taskStop) {
-      snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
-      drawPrun();
-      for (int d = 0; d < 20 && !taskStop; d++) delay(100);
-    }
+    if (!got && !taskStop) retryWait();
   }
   if (taskStop) {
     SD.remove(tmpJson);

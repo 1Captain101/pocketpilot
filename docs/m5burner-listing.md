@@ -169,7 +169,7 @@ O-NAV-Sync is the companion app for O-NAVIGATION PocketPilot. It downloads map t
 - Choose the centre: O-NAV Sync point, GPS location, or type a latitude and longitude
 - Map tiles: 1–20 km radius, zoom Z14–Z19. Default: 5 km, Z17
 - Places for search and Near me: 1–10 km
-- Roads for routing: 1–3 km for detailed streets, 10–50 km for main roads
+- Roads for routing: 1–3 km for detailed streets, 10 km for main roads
 - Saves everything to `/map` on the SD card for O-NAV to use at once
 
 **Hardware:** M5Stack Cardputer ADV, a FAT32 microSD card, and a 2.4 GHz WiFi network with internet access. The Cap LoRa-1262 GNSS cap is not needed unless you choose **Use my location (GPS)** as the map centre. You can also type coordinates or use a Sync point without the cap.
@@ -199,7 +199,7 @@ https://github.com/1Captain101/pocketpilot
 
 **Version description**
 ```
-Version 1.1.0: more reliable downloads (request time limits and a plain-HTTP mirror), and better road and place handling.
+Version 1.1.0: road downloads fixed (long downloads no longer time out, and the road builder fits in the Cardputer memory), plus a plain-HTTP mirror, longer waits on server busy, and steadier place downloads.
 ```
 
 **Firmware package:** choose `O-NAV-Sync-merged.bin`. Use `0x0` if it asks for an address.

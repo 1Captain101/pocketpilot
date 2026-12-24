@@ -70,7 +70,7 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 - **Clearer voice prompts:** the route start says the compass heading ("Head north"). Forks, junctions, and short back-to-back turns get better prompts. The voice pack now has 220 clips.
 - **Better routes:** the router skips dead ends and pass-through loops. Large routes keep the road nodes at the start and goal when memory is tight.
 - **Steadier walk dot:** the step length adjusts to your stride. The dot matches your walk path at the route start and on the map, and it holds the path near junctions.
-- **More reliable Sync downloads:** every request has a time limit, so a slow server cannot freeze the screen. A plain-HTTP mirror is tried first.
+- **More reliable Sync downloads:** road downloads now finish on large areas (no fixed 30-second cut-off, and the road builder fits in the Cardputer memory while WiFi sleeps). A plain-HTTP mirror is tried first, and a busy server gets a longer pause.
 - **Search safety:** an unreadable place record is skipped and does not return a wrong place.
 
 **Upgrading from v1.0.0:** replace `O-NAV.bin`, `O-NAV-Sync.bin`, and `/map/voice.pak` with the files from this release. Your maps on the SD card stay as they are.
@@ -164,7 +164,7 @@ Sync is a small firmware that runs on the Cardputer. It saves the map files to t
 4. Press **4** for **WiFi setup**. Scan, pick your 2.4 GHz network, type the password, and connect.
 5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (saved with **P** in O-NAV), **Use my location (GPS)**, or **Type lat, lon**. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
 6. Press **2** for **Places for an area**. Choose 1–10 km around your centre. This fills search and Near me.
-7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets, footpaths and park paths. Larger areas (10–50 km) save main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
+7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets, footpaths and park paths. **10 km** saves main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
 8. Wait for the "saved" message. Press **Enter** or **Tab** to go back.
 9. Install the main firmware: put `O-NAV.bin` on the SD card, then **Launcher → SD → `O-NAV.bin` → Install**.
 

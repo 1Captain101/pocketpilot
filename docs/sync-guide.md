@@ -94,11 +94,13 @@ Places are saved as `/map/places/area_....dat` and `/map/places/area_....idx`.
 
 Roads are needed for routing and voice turn prompts.
 
+Sync writes a temporary OpenStreetMap file to `/map` during the road download. Keep about 30 MB of free SD space for a 10 km road download.
+
 1. From the home screen, press `3` for **Roads for an area**.
 2. Pick the centre in the same way as for tiles.
 3. Pick a radius with `,` and `/`:
    - **1 km** or **3 km**: detailed streets, footpaths and park paths, plus main roads. Best for walking.
-   - **10 km, 25 km, or 50 km**: main roads only (motorways and A roads). Good for longer trips, but not local footpaths.
+   - **10 km**: main roads only (motorways and A roads). Good for longer trips, but not local footpaths. This download is large (about 16 MB) and can take a few minutes.
 4. Press `Enter` to download. Press `Tab` to stop.
 
 When it finishes, the screen shows the number of nodes and roads, and **Saved in /map/roads/**. Restart O-NAV before you start a route.
