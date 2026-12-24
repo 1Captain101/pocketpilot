@@ -15,10 +15,10 @@ All files are in the Linux root folder `/` and on the release page.
 | Poster | `/poster-6-device-map.jpg` | Optional gallery or promo image. A rendered Cardputer ADV body with a real O-NAV screen. Label it as a mockup. 1600×2400, 393 KB. |
 
 Download links:
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/O-NAV-merged.bin
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/m5burner-cover.png
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/screen-collage.png
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/poster-6-device-map.jpg
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.0/O-NAV-merged.bin
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.0/m5burner-cover.png
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.0/screen-collage.png
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.0/poster-6-device-map.jpg
 
 ## 2. Open the upload form
 
@@ -44,7 +44,7 @@ Pick **Cardputer-Adv** only. Do not pick the original Cardputer.
 ```markdown
 O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offline GPS navigator. No phone, no mobile data, no cloud.
 
-**New users:** O-NAV works best with [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html), the Cardputer app menu. Install M5Launcher first, then install O-NAV and O-NAV-Sync from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0). This WebBurner file is the main O-NAV app for direct USB flashing. It does not include O-NAV-Sync, `voice.pak`, or maps.
+**New users:** O-NAV works best with [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html), the Cardputer app menu. Install M5Launcher first, then install O-NAV and O-NAV-Sync from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0). This WebBurner file is the main O-NAV app for direct USB flashing. It does not include O-NAV-Sync, `voice.pak`, or maps.
 
 - Offline street maps with zoom Z2–Z19 on the SD card
 - Offline place search, Near me, Home, Work, saved places, and recents
@@ -55,7 +55,7 @@ O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offl
 
 **Hardware:** M5Stack Cardputer ADV, the **M5Stack Cap LoRa-1262 GNSS cap (required for live GPS, routing, and voice guidance)**, a FAT32 microSD card, and a 2.4 GHz WiFi network for the Sync download step. Without the Cap LoRa-1262, the map, search, and saved places still work, but there is no live position, routing, or voice guidance. O-NAV does not navigate without the GPS cap.
 
-**Extra files:** This download is the main O-NAV app only. Download `O-NAV-Sync.bin` and `voice.pak` from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0).
+**Extra files:** This download is the main O-NAV app only. Download `O-NAV-Sync.bin` and `voice.pak` from the [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0).
 
 **First start (with M5Launcher):**
 1. Copy `voice.pak` to `/map/voice.pak` on the SD card.
@@ -70,7 +70,7 @@ Map data is not included. O-NAV-Sync downloads only the area you choose. O-NAV d
 
 **Version**
 ```
-v1.0.0
+v1.1.0
 ```
 
 **Project Link**
@@ -80,7 +80,7 @@ https://github.com/1Captain101/pocketpilot
 
 **Version description**
 ```
-First public release: offline street maps Z2–Z19, place search, routing, walk/cycle/drive modes, spoken prompts, and the O-NAV-Sync map downloader.
+Version 1.1.0: clearer voice prompts (start heading, junction wording, 220 clips), better city and long routes, steadier walk dot on paths, and more reliable Sync downloads.
 ```
 
 **Firmware package**
@@ -94,7 +94,11 @@ Pick **Public**. This needs review by M5Stack.
 
 Then click **Upload**. The entry will show **Pending** until M5Stack approves it.
 
-## 4. After upload
+## 4. If an entry already exists
+
+If the O-NAV or O-NAV-Sync entry is already public from an earlier version, add a new version to it: open your account menu, then **Developer → My firmware**, open the entry, and add version `v1.1.0` with the new `O-NAV-merged.bin` (or `O-NAV-Sync-merged.bin`) and the same cover and description.
+
+## 5. After upload
 
 Send the entry link to the project owner. When it is live, check LauncherHub:
 
@@ -109,7 +113,7 @@ Title: Add ONAV PocketPilot to LauncherHub OTA catalog (Cardputer ADV)
 
 Project: O-NAVIGATION — PocketPilot
 Repository: https://github.com/1Captain101/pocketpilot
-Release: https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0
+Release: https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0
 M5Burner entry: <link from burner.m5stack.com after approval>
 Asset for Launcher: O-NAV.bin (app-only) / O-NAV-merged.bin (0x0 merged)
 Target: M5Stack Cardputer ADV (ESP32-S3, 8 MB flash)
@@ -127,8 +131,8 @@ WebBurner entries hold one app each. O-NAV-Sync is a separate app, so make a new
 
 | File | Root path | Download link |
 |---|---|---|
-| Firmware package | `/O-NAV-Sync-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/O-NAV-Sync-merged.bin |
-| Cover image | `/m5burner-cover-sync.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.0.0/m5burner-cover-sync.png |
+| Firmware package | `/O-NAV-Sync-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.0/O-NAV-Sync-merged.bin |
+| Cover image | `/m5burner-cover-sync.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.0/m5burner-cover-sync.png |
 
 ## Fields
 
@@ -145,7 +149,7 @@ ONAV Sync Map Downloader for ONAV
 ```markdown
 O-NAV-Sync is the companion app for O-NAVIGATION PocketPilot. It downloads map tiles, places, and roads over WiFi straight to the Cardputer SD card. No computer and no Python needed.
 
-**New users:** read the [O-NAV-Sync beginner guide](https://github.com/1Captain101/pocketpilot/blob/main/docs/sync-guide.md). It shows every key and what to expect. Install [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html) first if your Cardputer does not have it, then install O-NAV and O-NAV-Sync with M5Launcher so both apps stay side by side. This WebBurner file is a full USB flash of O-NAV-Sync only. The main O-NAV app is a separate entry. Files: [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0).
+**New users:** read the [O-NAV-Sync beginner guide](https://github.com/1Captain101/pocketpilot/blob/main/docs/sync-guide.md). It shows every key and what to expect. Install [M5Launcher](https://bmorcelli.github.io/Launcher/webflasher.html) first if your Cardputer does not have it, then install O-NAV and O-NAV-Sync with M5Launcher so both apps stay side by side. This WebBurner file is a full USB flash of O-NAV-Sync only. The main O-NAV app is a separate entry. Files: [release page](https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0).
 
 - 2.4 GHz WiFi setup with network scan
 - Choose the centre: O-NAV Sync point, GPS location, or type a latitude and longitude
@@ -171,7 +175,7 @@ Map data is not included. O-NAV-Sync downloads only the area you choose. O-NAV d
 
 **Version**
 ```
-v1.0.0
+v1.1.0
 ```
 
 **Project Link**
@@ -181,7 +185,7 @@ https://github.com/1Captain101/pocketpilot
 
 **Version description**
 ```
-First public release: WiFi map downloader for O-NAVIGATION. Downloads map tiles, places, and roads to the SD card for O-NAV.
+Version 1.1.0: more reliable downloads (request time limits and a plain-HTTP mirror), and better road and place handling.
 ```
 
 **Firmware package:** choose `O-NAV-Sync-merged.bin`. Use `0x0` if it asks for an address.

@@ -526,7 +526,7 @@ bool writeRoadFile(const char *outPath, Builder &b) {
   uint32_t nn = b.nNodes, ne = b.nEdges;
   memcpy(hdr + 4, &nn, 4);
   memcpy(hdr + 8, &ne, 4);
-  f.write(hdr, 12);
+  bool writeOk = f.write(hdr, 12) == 12;
   uint32_t off = 0;
   for (uint32_t i = 0; i < nn; i++) {
     uint8_t rec[16];
@@ -537,7 +537,7 @@ bool writeRoadFile(const char *outPath, Builder &b) {
     memcpy(rec + 8, &off, 4);
     memcpy(rec + 12, &cnt, 2);
     memcpy(rec + 14, &pad, 2);
-    f.write(rec, 16);
+    if (f.write(rec, 16) != 16) writeOk = false;
     off += cnt;
   }
   for (uint32_t i = 0; i < nn; i++) {
@@ -551,11 +551,12 @@ bool writeRoadFile(const char *outPath, Builder &b) {
       memcpy(rec, &to, 4);
       memcpy(rec + 4, &dm, 2);
       memcpy(rec + 6, &pad, 2);
-      f.write(rec, 8);
+      if (f.write(rec, 8) != 8) writeOk = false;
     }
   }
   f.close();
-  return true;
+  if (!writeOk) SD.remove(outPath);
+  return writeOk;
 }
 
 }  // namespace

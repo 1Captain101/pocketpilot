@@ -29,8 +29,19 @@ class MotionFusion {
   float altitude() const { return alt_; }
   float hdop() const { return hdop_; }
   uint32_t fixAgeMs() const { return fixAgeMs_; }
-  // True once after a pocket double-tap (two sharp Z-axis jerks).
-  bool takeTap();
+  // Walk steps counted from the accelerometer (for walking dead reckoning).
+  uint32_t steps() const { return stepCount_; }
+  // Learned walking step length, metres (starts at 0.72 m, adapts to GPS).
+  float stepLenM() const { return stepLenM_; }
+
+  // Breadcrumb path from gyro heading and step length (walking). Each crumb
+  // is the move from the previous one in local metres: east (dx), north (dy).
+  // Used for turn-correlation street matching (walk mode only).
+  static const int CRUMB_N = 72;
+  struct Crumb { float dx, dy; };
+  int crumbCount() const { return crumbCnt_; }
+  // Copy crumbs oldest first. Returns the number copied.
+  int crumbs(Crumb *out, int maxN) const;
 
   // Route simulator (key I). A fake pose that replaces GPS and IMU output
   // while it is on, so guidance and voice can be tested indoors.
@@ -77,14 +88,22 @@ class MotionFusion {
   float lastRawSpeed_ = 0;
   bool haveRawSpeed_ = false;
   int jumpRejects_ = 0;
-  // Pocket double-tap detector (sharp Z-axis jerk pair, step cooldown).
-  float lastAccZ_ = 0;
-  bool accZInit_ = false;
-  bool firstJerk_ = false;
-  bool tapPending_ = false;
-  uint32_t firstJerkMs_ = 0;
-  uint32_t lastImpulseMs_ = 0;
-  uint32_t tapCooldownUntil_ = 0;
+  // Step detector: vertical step bounce around the 1 g gravity level.
+  float gravLp_ = 1.0f;
+  bool stepArmed_ = false;
+  uint32_t stepCount_ = 0;
+  uint32_t lastStepMs_ = 0;
+  float stepDistM_ = 0.0f;  // step distance waiting to be moved in dead reckoning
+  // Walking step length learned from GPS distance over counted steps.
+  float stepLenM_ = 0.72f;
+  double calGpsM_ = 0.0;     // good walking GPS distance in this window
+  uint32_t calStepBase_ = 0; // stepCount_ at window start
+  double calLat_ = 0, calLon_ = 0;
+  bool calHave_ = false;
+  // Breadcrumb ring buffer (gyro heading + step length).
+  Crumb crumb_[CRUMB_N];
+  int crumbHead_ = 0, crumbCnt_ = 0;
+  uint32_t crumbLastMs_ = 0;
   // Route simulator: fake pose used instead of GPS/IMU while simOn_ is true.
   bool simOn_ = false;
   double simLat_ = 0, simLon_ = 0;

@@ -65,6 +65,18 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 
 ---
 
+## What's new in v1.1.0
+
+- **Clearer voice prompts:** the route start says the compass heading ("Head north"). Forks, junctions, and short back-to-back turns get better prompts. The voice pack now has 220 clips.
+- **Better routes:** the router skips dead ends and pass-through loops. Large routes keep the road nodes at the start and goal when memory is tight.
+- **Steadier walk dot:** the step length adjusts to your stride. The dot matches your walk path at the route start and on the map, and it holds the path near junctions.
+- **More reliable Sync downloads:** every request has a time limit, so a slow server cannot freeze the screen. A plain-HTTP mirror is tried first.
+- **Search safety:** an unreadable place record is skipped and does not return a wrong place.
+
+**Upgrading from v1.0.0:** replace `O-NAV.bin`, `O-NAV-Sync.bin`, and `/map/voice.pak` with the files from this release. Your maps on the SD card stay as they are.
+
+---
+
 ## What it does
 
 - **Offline street maps** with zoom levels Z2 to Z19. A missing zoom level is filled from the parent tile, so the map is never blank.
@@ -99,7 +111,7 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 
 1. If your Cardputer does not have M5Launcher yet, open the Launcher web flasher: https://bmorcelli.github.io/Launcher/webflasher.html
 2. Pick **Cardputer ADV** and install M5Launcher. You can also install it from WebBurner: https://burner.m5stack.com
-3. Download the O-NAV files from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0
+3. Download the O-NAV files from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0
 4. Continue with the quick start below.
 
 **WebBurner users:** the WebBurner download (`O-NAV-merged.bin`) is a full USB flash of the main O-NAV app only. It does not include O-NAV-Sync, `voice.pak`, or maps. For the easiest setup, install M5Launcher and use `O-NAV.bin` and `O-NAV-Sync.bin` instead.
@@ -119,7 +131,7 @@ There are three files. You can download all of them from the **Releases** page, 
 
 **WebBurner and M5Launcher OTA:** the catalog upload cover, listing text, and check steps are in [`docs/m5burner-listing.md`](docs/m5burner-listing.md).
 
-**Install from M5Launcher OTA:** O-NAV is now in the M5Launcher OTA list as **ONAV PocketPilot**. Open **M5Launcher → OTA**, search **ONAV** (no hyphen), and install **v1.0.0**. O-NAV-Sync is a separate app, listed as **ONAV Sync**. Use the SD card steps below, or search **ONAV Sync** in OTA when it is listed.
+**Install from M5Launcher OTA:** O-NAV is now in the M5Launcher OTA list as **ONAV PocketPilot**. Open **M5Launcher → OTA**, search **ONAV** (no hyphen), and install the newest version shown. O-NAV-Sync is a separate app, listed as **ONAV Sync**. Use the SD card steps below, or search **ONAV Sync** in OTA when it is listed.
 
 **Map data is not included.** You download your own area straight to the SD card with **O-NAV-Sync**. You do not need a computer or Python for this. O-NAV does not download maps itself; Sync is the separate companion firmware that does that job.
 

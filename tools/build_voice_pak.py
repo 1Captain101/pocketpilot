@@ -71,11 +71,30 @@ NEW_CLIPS = {
     "d_30y": "In thirty yards.",
     "f_20y": "for twenty yards",
     "f_30y": "for thirty yards",
+    # Dec 23: GPS signal state, for a device that is in a pocket.
+    "gps_lost": "GPS signal lost.",
+    "gps_on": "GPS signal connected.",
+    # Dec 24: routing and rerouting cues with a destination.
+    "a_routing": "Routing.",
+    "a_routing_home": "Routing to home.",
+    "a_rerouting_home": "Rerouting to home.",
+    "a_routing_work": "Routing to work.",
+    "a_rerouting_work": "Rerouting to work.",
+    "a_routing_preset": "Routing to preset",
+    "a_rerouting_preset": "Rerouting to preset",
     "d_20": "In twenty metres.",
     "d_30": "In thirty metres.",
     "f_20": "for twenty metres",
     "f_30": "for thirty metres",
 }
+
+# Preset list numbers for "Routing to preset one." (saved presets 1..24).
+_NUM_WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight",
+              "nine", "ten", "eleven", "twelve", "thirteen", "fourteen",
+              "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+              "twenty", "twenty one", "twenty two", "twenty three", "twenty four"]
+for _i, _w in enumerate(_NUM_WORDS, 1):
+    NEW_CLIPS[f"n_{_i}"] = _w + "."
 
 
 def parse_pack(path):

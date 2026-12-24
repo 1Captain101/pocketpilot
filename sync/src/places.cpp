@@ -225,6 +225,7 @@ struct St {
   IdxEnt *ents = nullptr;
   uint32_t nPlaces = 0, nKeys = 0;
   bool full = false;
+  bool writeFailed = false;
 };
 
 void clearFields(St &st) {
@@ -385,11 +386,11 @@ void emit(St &st, double lat, double lon) {
   h[12] = (uint8_t)strlen(zh);
   h[13] = (uint8_t)strlen(det);
   h[14] = (uint8_t)strlen(srch);
-  st.dat.write(h, 15);
-  if (h[11]) st.dat.write((const uint8_t *)en, h[11]);
-  if (h[12]) st.dat.write((const uint8_t *)zh, h[12]);
-  if (h[13]) st.dat.write((const uint8_t *)det, h[13]);
-  if (h[14]) st.dat.write((const uint8_t *)srch, h[14]);
+  if (st.dat.write(h, 15) != 15) st.writeFailed = true;
+  if (h[11] && st.dat.write((const uint8_t *)en, h[11]) != h[11]) st.writeFailed = true;
+  if (h[12] && st.dat.write((const uint8_t *)zh, h[12]) != h[12]) st.writeFailed = true;
+  if (h[13] && st.dat.write((const uint8_t *)det, h[13]) != h[13]) st.writeFailed = true;
+  if (h[14] && st.dat.write((const uint8_t *)srch, h[14]) != h[14]) st.writeFailed = true;
 
   for (int i = 0; i < nw && i < 4; i++) addKey(st, words[i], off, rank, flat, flon);
   if (nw > 1) {
@@ -494,7 +495,7 @@ bool buildPlacesFromOverpass(const char *jsonPath, const char *outDatPath, const
   jf.close();
 
   uint32_t places = st.nPlaces, keys = st.nKeys;
-  if (places == 0) {
+  if (places == 0 || st.writeFailed || r.err || st.full) {
     st.dat.close();
     SD.remove(outDatPath);
     free(st.ents);
@@ -504,15 +505,15 @@ bool buildPlacesFromOverpass(const char *jsonPath, const char *outDatPath, const
   st.dat.seek(4);
   uint8_t cnt[4] = {(uint8_t)(places & 0xFF), (uint8_t)((places >> 8) & 0xFF), (uint8_t)((places >> 16) & 0xFF),
                     (uint8_t)((places >> 24) & 0xFF)};
-  st.dat.write(cnt, 4);
+  bool writeOk = st.dat.seek(4) && st.dat.write(cnt, 4) == 4;
   st.dat.close();
 
   qsort(st.ents, keys, sizeof(IdxEnt), cmpEnt);
   File ix = SD.open(outIdxPath, FILE_WRITE);
-  if (!ix) { free(st.ents); return false; }
+  if (!ix) { free(st.ents); SD.remove(outDatPath); SD.remove(outIdxPath); return false; }
   uint8_t ih[8] = {'P', 'I', 'X', '1', (uint8_t)(keys & 0xFF), (uint8_t)((keys >> 8) & 0xFF), (uint8_t)((keys >> 16) & 0xFF),
                    (uint8_t)((keys >> 24) & 0xFF)};
-  ix.write(ih, 8);
+  writeOk = writeOk && ix.write(ih, 8) == 8;
   for (uint32_t i = 0; i < keys; i++) {
     uint8_t b[36];
     memcpy(b, st.ents[i].key, KEY_LEN);
@@ -520,10 +521,11 @@ bool buildPlacesFromOverpass(const char *jsonPath, const char *outDatPath, const
     memcpy(b + 26, &st.ents[i].rank, 2);
     memcpy(b + 28, &st.ents[i].lat, 4);
     memcpy(b + 32, &st.ents[i].lon, 4);
-    ix.write(b, 36);
+    if (ix.write(b, 36) != 36) writeOk = false;
   }
   ix.close();
   free(st.ents);
+  if (!writeOk) { SD.remove(outDatPath); SD.remove(outIdxPath); return false; }
   outPlaces = places;
   outKeys = keys;
   return true;

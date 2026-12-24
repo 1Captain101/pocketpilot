@@ -163,7 +163,7 @@ static uint32_t lowerBound(DB &db, const char *prefix, int plen, uint32_t n) {
   memcpy(p, prefix, plen);
   while (lo < hi) {
     uint32_t mid = (lo + hi) / 2;
-    readKey(db, mid, k);
+    if (!readKey(db, mid, k)) return n;  // Treat an unreadable index as no match.
     if (memcmp(k, p, KEY_LEN) < 0) lo = mid + 1; else hi = mid;
   }
   return lo;
@@ -181,14 +181,13 @@ static bool readRec(DB &db, uint32_t off, PlaceRec &r, char *srch, int srchN) {
   int le = h[11], lz = h[12], ld = h[13], ls = h[14];
   auto rd = [&](char *dst, int len, int cap) {
     int n = len < cap - 1 ? len : cap - 1;
-    db.dat.read(dst, n);
+    if (n > 0 && db.dat.read(dst, n) != n) return false;
     dst[n] = 0;
-    if (len > n) { char tmp[64]; int rest = len - n; while (rest > 0) { int c = rest > 64 ? 64 : rest; db.dat.read(tmp, c); rest -= c; } }
+    if (len > n) { char tmp[64]; int rest = len - n; while (rest > 0) { int c = rest > 64 ? 64 : rest; if (db.dat.read(tmp, c) != c) return false; rest -= c; } }
+    return true;
   };
-  rd(r.en, le, sizeof(r.en));
-  rd(r.zh, lz, sizeof(r.zh));
-  rd(r.det, ld, sizeof(r.det));
-  rd(srch, ls, srchN);
+  if (!rd(r.en, le, sizeof(r.en)) || !rd(r.zh, lz, sizeof(r.zh)) ||
+      !rd(r.det, ld, sizeof(r.det)) || !rd(srch, ls, srchN)) return false;
   return true;
 }
 

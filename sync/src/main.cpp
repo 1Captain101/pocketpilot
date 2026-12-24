@@ -425,58 +425,168 @@ static void urlEnc(String &out, const char *s) {
   }
 }
 
+static void drawPrun();
+static SemaphoreHandle_t drawMx = nullptr;
+
+// Small direct HTTP GET reader. Every read has a deadline, so a stalled
+// server or TLS link can never freeze the download screen forever.
+static bool hasNoCase(const String &s, const char *needle) {
+  String a = s, b(needle);
+  a.toLowerCase();
+  b.toLowerCase();
+  return a.indexOf(b) >= 0;
+}
+
+static int waitRead(Client &c, uint8_t *buf, int want, uint32_t deadline) {
+  while (millis() < deadline) {
+    int av = c.available();
+    if (av > 0) {
+      int n = c.read(buf, av < want ? av : want);
+      if (n > 0) return n;
+    }
+    if (!c.connected()) return -1;
+    delay(2);
+  }
+  return -2;
+}
+
+static bool readExact(Client &c, uint8_t *buf, int want, uint32_t deadline) {
+  int got = 0;
+  while (got < want && millis() < deadline) {
+    int n = waitRead(c, buf + got, want - got, deadline);
+    if (n <= 0) return false;
+    got += n;
+  }
+  return got == want;
+}
+
+static bool readLine(Client &c, String &line, uint32_t deadline) {
+  line = "";
+  while (millis() < deadline) {
+    uint8_t b;
+    if (!readExact(c, &b, 1, deadline)) return false;
+    if (b == '\n') return true;
+    if (b != '\r' && line.length() < 80) line += (char)b;
+  }
+  return false;
+}
+
+static bool overpassGet(Client &c, const char *host, const String &path, const char *tmpPath, int &codeOut) {
+  String req = String("GET ") + path + " HTTP/1.1\r\nHost: " + host +
+               "\r\nUser-Agent: O-NAV-offline/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n";
+  c.print(req);
+  uint32_t deadline = millis() + 15000;
+  String line;
+  if (!readLine(c, line, deadline)) { codeOut = -3; return false; }
+  if (line.indexOf(" 200") < 0) {
+    // Keep the numeric HTTP code when there is one.
+    int sp = line.indexOf(' ');
+    codeOut = sp >= 0 ? line.substring(sp + 1).toInt() : -3;
+    if (codeOut == 0) codeOut = -3;
+    return false;
+  }
+  bool chunked = false;
+  long contentLen = -1;
+  uint32_t hdrEnd = millis() + 10000;
+  while (millis() < hdrEnd) {
+    if (!readLine(c, line, hdrEnd)) { codeOut = -3; return false; }
+    if (!line.length()) break;
+    if (hasNoCase(line, "transfer-encoding") && hasNoCase(line, "chunked")) chunked = true;
+    if (hasNoCase(line, "content-length:")) contentLen = line.substring(line.indexOf(':') + 1).toInt();
+  }
+  SD.remove(tmpPath);
+  File f = SD.open(tmpPath, FILE_WRITE);
+  if (!f) { codeOut = -5; return false; }
+  uint32_t bodyEnd = millis() + 30000;
+  long total = 0;
+  bool ok = false;
+  if (chunked) {
+    while (millis() < bodyEnd) {
+      if (!readLine(c, line, bodyEnd)) break;
+      line.trim();
+      if (!line.length()) continue;
+      long sz = strtol(line.c_str(), nullptr, 16);
+      if (sz <= 0) { ok = true; break; }  // last chunk
+      long left = sz;
+      uint8_t buf[1024];
+      bool bad = false;
+      while (left > 0) {
+        int want = left > (long)sizeof(buf) ? (int)sizeof(buf) : (int)left;
+        int n = waitRead(c, buf, want, bodyEnd);
+        if (n <= 0) { bad = true; break; }
+        f.write(buf, n);
+        total += n;
+        left -= n;
+      }
+      if (bad) break;
+      uint8_t crlf[2];
+      if (!readExact(c, crlf, 2, bodyEnd)) break;
+    }
+  } else {
+    uint8_t buf[1024];
+    while (millis() < bodyEnd) {
+      long remain = contentLen >= 0 ? contentLen - total : (long)sizeof(buf);
+      if (remain <= 0) { ok = true; break; }
+      int want = remain > (long)sizeof(buf) ? (int)sizeof(buf) : (int)remain;
+      int n = waitRead(c, buf, want, bodyEnd);
+      if (n == -1) { ok = contentLen < 0 || total >= contentLen; break; }
+      if (n <= 0) break;
+      f.write(buf, n);
+      total += n;
+    }
+  }
+  f.close();
+  codeOut = 200;
+  if (total > 100) {
+    File g = SD.open(tmpPath, FILE_READ);
+    if (g) {
+      char ch = 0;
+      g.read((uint8_t *)&ch, 1);
+      g.close();
+      if (ch == '{') ok = true;
+    }
+  }
+  if (!ok) {
+    codeOut = millis() >= bodyEnd ? -3 : -4;
+    SD.remove(tmpPath);
+  }
+  return ok;
+}
+
 static bool postOverpass(const String &body, const char *tmpPath, int &codeOut) {
-  // Overpass servers are often busy. Try the main server, then two public mirrors.
-  static const char *HOSTS[] = {
-      "https://overpass-api.de/api/interpreter",
-      "https://overpass.openstreetmap.fr/api/interpreter",
-      "https://overpass.osm.ch/api/interpreter",
+  // Plain HTTP mirror first (no TLS handshake), then the HTTPS main server.
+  struct OvHost { const char *host; uint16_t port; bool tls; };
+  static const OvHost HOSTS[] = {
+      {"overpass.openstreetmap.fr", 80, false},
+      {"overpass-api.de", 443, true},
   };
   bool ok = false;
   codeOut = 0;
-  for (int hi = 0; hi < 3 && !ok; hi++) {
-    if (!g_tls) {
-      g_tls = new WiFiClientSecure();
-      if (!g_tls) { codeOut = -2; return false; }
-      g_tls->setInsecure();
-      g_tls->setTimeout(30000);
+  String path = "/api/interpreter?" + body;
+  for (int hi = 0; hi < 2 && !ok; hi++) {
+    if (taskStop) break;
+    snprintf(prunMsg, sizeof(prunMsg), "Server %d/2, connecting...", hi + 1);
+    drawPrun();
+    if (!HOSTS[hi].tls) {
+      WiFiClient *c = new WiFiClient();
+      if (!c) { codeOut = -2; return false; }
+      c->setTimeout(4000);
+      bool con = c->connect(HOSTS[hi].host, HOSTS[hi].port, 8000);
+      if (!con) codeOut = -1;
+      else ok = overpassGet(*c, HOSTS[hi].host, path, tmpPath, codeOut);
+      c->stop();
+      delete c;
+    } else {
+      WiFiClientSecure *c = new WiFiClientSecure();
+      if (!c) { codeOut = -2; return false; }
+      c->setInsecure();
+      c->setTimeout(4000);
+      bool con = c->connect(HOSTS[hi].host, HOSTS[hi].port, 8000);
+      if (!con) codeOut = -1;
+      else ok = overpassGet(*c, HOSTS[hi].host, path, tmpPath, codeOut);
+      c->stop();
+      delete c;
     }
-    if (!g_http) {
-      g_http = new HTTPClient();
-      if (!g_http) { resetHttp(); codeOut = -2; return false; }
-      g_http->setTimeout(60000);
-      g_http->setConnectTimeout(15000);
-      g_http->setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    }
-    if (!g_http->begin(*g_tls, HOSTS[hi])) {
-      codeOut = -1;
-      resetHttp();
-      continue;
-    }
-    g_http->setUserAgent("O-NAV-offline/1.0 (personal offline place index)");
-    g_http->addHeader("Content-Type", "application/x-www-form-urlencoded");
-    int code = g_http->POST(body);
-    codeOut = code;
-    if (code == HTTP_CODE_OK) {
-      SD.remove(tmpPath);
-      File f = SD.open(tmpPath, FILE_WRITE);
-      if (f) {
-        int wr = g_http->writeToStream(&f);
-        f.close();
-        if (wr > 100) {
-          File g = SD.open(tmpPath, FILE_READ);
-          if (g) {
-            char c = 0;
-            g.read((uint8_t *)&c, 1);
-            g.close();
-            if (c == '{') ok = true;
-          }
-        }
-      }
-      if (!ok) codeOut = -4;  // HTTP 200 but HTML error / bad data
-    }
-    g_http->end();
-    resetHttp();
     if (!ok) SD.remove(tmpPath);
   }
   return ok;
@@ -583,14 +693,14 @@ static void roadsTask(void *arg) {
   bool got = false;
   // 1. detailed roads, 1 km around the point (only for 1-3 km areas)
   if (!mainOnly && !taskStop) {
-    for (int attempt = 0; attempt < 3 && !got && !taskStop; attempt++) {
-      snprintf(prunMsg, sizeof(prunMsg), "Detailed roads... try %d/3", attempt + 1);
+    for (int attempt = 0; attempt < 2 && !got && !taskStop; attempt++) {
+      snprintf(prunMsg, sizeof(prunMsg), "Detailed roads... try %d/2", attempt + 1);
       drawPrun();
       got = fetchOverpassRoads(jobLat, jobLon, 1000, false, tmp, lastHttpCode);
       if (!got && !taskStop) {
         snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
         drawPrun();
-        delay(3000);
+        for (int d = 0; d < 20 && !taskStop; d++) delay(100);
       }
     }
     if (got && taskStop) { okH = false; SD.remove(tmp); }
@@ -603,14 +713,14 @@ static void roadsTask(void *arg) {
   }
   // 2. major roads, larger radius
   got = false;
-  for (int attempt = 0; attempt < 3 && !got && !taskStop; attempt++) {
-    snprintf(prunMsg, sizeof(prunMsg), "Main roads... try %d/3", attempt + 1);
+  for (int attempt = 0; attempt < 2 && !got && !taskStop; attempt++) {
+    snprintf(prunMsg, sizeof(prunMsg), "Main roads... try %d/2", attempt + 1);
     drawPrun();
     got = fetchOverpassRoads(jobLat, jobLon, roadRad, true, tmp, lastHttpCode);
     if (!got && !taskStop) {
       snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
       drawPrun();
-      delay(3000);
+      for (int d = 0; d < 20 && !taskStop; d++) delay(100);
     }
   }
   if (got && taskStop) { okL = false; SD.remove(tmp); }
@@ -682,14 +792,14 @@ static void prunTask(void *arg) {
   }
   const char *tmpJson = "/map/places_tmp.json";
   bool got = false;
-  for (int attempt = 0; attempt < 3 && !got && !taskStop; attempt++) {
-    snprintf(prunMsg, sizeof(prunMsg), "Asking OpenStreetMap... try %d/3", attempt + 1);
+  for (int attempt = 0; attempt < 2 && !got && !taskStop; attempt++) {
+    snprintf(prunMsg, sizeof(prunMsg), "Asking OpenStreetMap... try %d/2", attempt + 1);
     drawPrun();
     got = fetchOverpass(jobLat, jobLon, PRADII[pRadIdx], tmpJson, lastHttpCode);
     if (!got && !taskStop) {
       snprintf(prunMsg, sizeof(prunMsg), "Failed (HTTP %d), retry...", lastHttpCode);
       drawPrun();
-      delay(3000);
+      for (int d = 0; d < 20 && !taskStop; d++) delay(100);
     }
   }
   if (taskStop) {
@@ -1028,6 +1138,7 @@ static void drawPrad() {
 }
 
 static void drawPrun() {
+  if (drawMx) xSemaphoreTake(drawMx, portMAX_DELAY);
   titleBar(jobMode == 2 ? "Downloading roads" : "Downloading places");
   auto &d = M5Cardputer.Display;
   char s[64];
@@ -1042,6 +1153,7 @@ static void drawPrun() {
   T(8, 94, C_DIM, s);
   T(8, 108, C_DIM, "Please wait. Do not turn off.");
   hintLine(jobMode == 2 ? "Tab: stop   Saves to /map/roads/" : "Tab: stop   Saves to /map/places/");
+  if (drawMx) xSemaphoreGive(drawMx);
 }
 
 static void drawCoord() {
@@ -1583,6 +1695,7 @@ void setup() {
     d.print("No SD card. Insert card and restart.");
     while (true) delay(1000);
   }
+  drawMx = xSemaphoreCreateMutex();
   loadPresets();
   dirty = true;
 }
@@ -1590,6 +1703,13 @@ void setup() {
 void loop() {
   if (state == ST_RUN || state == ST_PRUN || state == ST_RRUN) {
     if (state != ST_RUN && tabPressed()) taskStop = true;
+    if (state != ST_RUN) {
+      static uint32_t lastPrunDraw = 0;
+      if (millis() - lastPrunDraw > 500) {
+        lastPrunDraw = millis();
+        drawPrun();  // keep the elapsed timer alive during network waits
+      }
+    }
     delay(20);
     return;
   }

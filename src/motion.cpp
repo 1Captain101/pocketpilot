@@ -31,12 +31,6 @@ void MotionFusion::begin() {
   }
 }
 
-bool MotionFusion::takeTap() {
-  if (!tapPending_) return false;
-  tapPending_ = false;
-  return true;
-}
-
 void MotionFusion::simSet(double lat, double lon, float speedKmh, float headingDeg) {
   simOn_ = true;
   simLat_ = lat; simLon_ = lon; simSpeedKmh_ = speedKmh; simHeadingDeg_ = headingDeg;
@@ -49,6 +43,14 @@ void MotionFusion::simSet(double lat, double lon, float speedKmh, float headingD
   headingValid_ = true;
   fixAgeMs_ = 0;
   hdop_ = 1.0f;
+}
+
+int MotionFusion::crumbs(Crumb *out, int maxN) const {
+  int n = crumbCnt_;
+  if (n > maxN) n = maxN;
+  int start = (crumbHead_ - n + CRUMB_N) % CRUMB_N;
+  for (int i = 0; i < n; i++) out[i] = crumb_[(start + i) % CRUMB_N];
+  return n;
 }
 
 void MotionFusion::update(uint32_t now, const GnssFix &fix) {
@@ -76,6 +78,10 @@ void MotionFusion::update(uint32_t now, const GnssFix &fix) {
   if (dt > 0.2f) dt = 0.2f;
   lastUpdateUs_ = us;
 
+  // Drop an old walking path after a long stop, so a new walk is not joined
+  // to the old path shape.
+  if (crumbCnt_ && (uint32_t)(now - crumbLastMs_) > 15000u) { crumbCnt_ = 0; crumbHead_ = 0; }
+
   // ---- 2. Read IMU (BMI270 output: accel in g, gyro in deg/s) ----
   float ax = 0, ay = 0, az = 0, gx = 0, gy = 0, gz = 0;
   bool imuSample = false;
@@ -89,26 +95,26 @@ void MotionFusion::update(uint32_t now, const GnssFix &fix) {
       gx = d.gyro.x;  gy = d.gyro.y;  gz = d.gyro.z;
       float an = sqrtf(ax * ax + ay * ay + az * az);
       imuSample = (an > 0.3f && an < 4.0f);
-      // Pocket double-tap: two sharp Z-axis jerks 80..450 ms apart.
-      // A 1.6 s cooldown after a tap rejects walking steps and extra bumps.
-      if (!accZInit_) { lastAccZ_ = az; accZInit_ = true; }
-      float azJerk = fabsf(az - lastAccZ_);
-      lastAccZ_ = az;
-      if ((int32_t)(now - tapCooldownUntil_) >= 0) {
-        if (imuSample && azJerk > 0.75f) {
-          if ((int32_t)(now - lastImpulseMs_) >= 70) {
-            lastImpulseMs_ = now;
-            if (firstJerk_ && now - firstJerkMs_ >= 80 && now - firstJerkMs_ <= 450) {
-              tapPending_ = true;
-              firstJerk_ = false;
-              tapCooldownUntil_ = now + 1600;
-            } else {
-              firstJerk_ = true;
-              firstJerkMs_ = now;
-            }
+      // Step detector. Works in any pocket angle because it uses the total
+      // acceleration around the 1 g gravity level, not one fixed axis.
+      if (imuSample) {
+        float sig = an - gravLp_;
+        gravLp_ += 0.02f * (an - gravLp_);
+        if (sig < 0.04f) stepArmed_ = true;
+        if (stepArmed_ && sig > 0.10f && (uint32_t)(now - lastStepMs_) >= 260u) {
+          stepArmed_ = false;
+          lastStepMs_ = now;
+          stepCount_++;
+          stepDistM_ += stepLenM_;  // learned walking step length
+          // Add the step to the walking breadcrumb path (gyro heading and
+          // step length). Not in a fast vehicle or while stopped.
+          if (headingValid_ && !still_ && speedKmh_ < 9.0f) {
+            float rad = headingDeg_ * 0.0174532925199433f;
+            crumb_[crumbHead_] = { stepLenM_ * sinf(rad), stepLenM_ * cosf(rad) };
+            crumbHead_ = (crumbHead_ + 1) % CRUMB_N;
+            if (crumbCnt_ < CRUMB_N) crumbCnt_++;
+            crumbLastMs_ = now;
           }
-        } else if (firstJerk_ && now - firstJerkMs_ > 650) {
-          firstJerk_ = false;  // single jerk (step or bump): ignore
         }
       }
     }
@@ -233,16 +239,64 @@ void MotionFusion::update(uint32_t now, const GnssFix &fix) {
           lon_ = fix.lon;
           poseValid_ = true;
         } else {
-          // Smooth jitter. Walking/cycling gets more smoothing; a fast car
-          // gets little, so the position stays close to the road.
+          // Smooth jitter with the IMU. First move the estimate forward on
+          // the gyro heading and the smoothed speed, then pull it toward the
+          // new GPS point. A sideways GPS jitter is then rejected and the
+          // path stays straight; a noisy fix (high HDOP) gets a lower gain.
           float dtF = (fix.fixMillis - prevFixMs) / 1000.0f;
           if (dtF < 0.05f) dtF = 0.05f;
           if (dtF > 2.0f) dtF = 2.0f;
           float v = fmaxf(fix.speedKmh, speedKmh_);
-          float tau = still_ ? 2.5f : (v < 8.0f ? 1.2f : (v < 25.0f ? 0.6f : 0.25f));
+          if (!still_ && headingValid_ && speedKmh_ > 1.0f && speedKmh_ < 150.0f) {
+            float d = (speedKmh_ / 3.6f) * dtF;
+            double rad = (double)headingDeg_ * 0.0174532925199433;
+            lat_ += (d * cos(rad)) / 111320.0;
+            double cosLat = cos(lat_ * 0.0174532925199433);
+            if (cosLat < 0.05) cosLat = 0.05;
+            lon_ += (d * sin(rad)) / (111320.0 * cosLat);
+          }
+          float tau = still_ ? 2.5f : (v < 8.0f ? 1.6f : (v < 25.0f ? 0.8f : 0.3f));
+          if (fix.hdop > 2.0f && fix.hdop <= 8.0f) tau *= 1.5f;  // poor fix: trust the IMU path more
           float a = 1.0f - expf(-dtF / tau);
           lat_ += (fix.lat - lat_) * a;
           lon_ += (fix.lon - lon_) * a;
+        }
+
+        // ---- Step-length self-calibration ----
+        // Walking only, with a good fix: sum the GPS distance and count the
+        // steps. After 120 m the ratio gives the real step length. A slow
+        // filter keeps one noisy window from changing it too far, and the
+        // result stays inside a human walking range.
+        bool calGood = (fix.hdop <= 4.0f || fix.hdop > 50.0f);
+        float vcal = fix.speedKmh;
+        if (calGood && vcal >= 1.0f && vcal <= 8.5f && !still_) {
+          if (!calHave_) {
+            calHave_ = true;
+            calGpsM_ = 0.0;
+            calLat_ = fix.lat; calLon_ = fix.lon;
+            calStepBase_ = stepCount_;
+          } else {
+            double d = motionDistM(calLat_, calLon_, fix.lat, fix.lon);
+            if (d <= 15.0) {
+              calGpsM_ += d;
+              calLat_ = fix.lat; calLon_ = fix.lon;
+            } else {
+              // GPS jump or a long gap: start this window again.
+              calGpsM_ = 0.0;
+              calLat_ = fix.lat; calLon_ = fix.lon;
+              calStepBase_ = stepCount_;
+            }
+            uint32_t calSteps = stepCount_ - calStepBase_;
+            if (calGpsM_ >= 120.0 && calSteps >= 100) {
+              float cand = (float)(calGpsM_ / (double)calSteps);
+              if (cand < 0.50f) cand = 0.50f;
+              if (cand > 0.95f) cand = 0.95f;
+              stepLenM_ += (cand - stepLenM_) * 0.5f;
+              calHave_ = false;  // start a new window
+            }
+          }
+        } else {
+          calHave_ = false;  // not a walk with a good fix
         }
       }
 
@@ -304,10 +358,21 @@ void MotionFusion::update(uint32_t now, const GnssFix &fix) {
         // ---- 6. Short-term dead reckoning ----
         if (!drActive_) { drActive_ = true; drStartMs_ = now; }
         if (!still_) {
-          // Hold last GPS speed with a slow decay; gyro keeps turning heading.
-          speedKmh_ *= expf(-DR_SPEED_DECAY * dtSec);
-          if (speedKmh_ < 0.3f) speedKmh_ = 0.0f;
-          float d = (speedKmh_ / 3.6f) * dtSec;  // metres this step
+          float d = 0.0f;
+          if (stepDistM_ > 0.01f) {
+            // Walking: move by measured steps along the gyro heading.
+            d = stepDistM_;
+            stepDistM_ = 0.0f;
+            speedKmh_ = 3.5f;
+          } else if ((uint32_t)(now - lastStepMs_) < 1800u) {
+            // Between steps: keep the walking speed, do not drift by time.
+            speedKmh_ = 3.5f;
+          } else {
+            // No steps (cycle/car or standing still): old speed decay.
+            speedKmh_ *= expf(-DR_SPEED_DECAY * dtSec);
+            if (speedKmh_ < 0.3f) speedKmh_ = 0.0f;
+            d = (speedKmh_ / 3.6f) * dtSec;
+          }
           if (d > 0.0f) {
             double rad = (double)headingDeg_ * 0.0174532925199433;
             lat_ += (d * cos(rad)) / 111320.0;

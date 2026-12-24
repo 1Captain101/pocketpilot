@@ -10,7 +10,7 @@ Sync does not guide you on a route. Use O-NAV for navigation. You only need Sync
 - A microSD card formatted as **FAT32**.
 - A **2.4 GHz WiFi** network with internet access. Sync does not use 5 GHz WiFi.
 - **M5Launcher** on the Cardputer. It lets O-NAV and O-NAV-Sync stay installed together. If you do not have M5Launcher, install it first: https://bmorcelli.github.io/Launcher/webflasher.html
-- The files from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.0.0
+- The files from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0
 
 The Cap LoRa-1262 GNSS cap is only needed if you choose **Use my location (GPS)** as the map centre. You can type coordinates or use a Sync point without the cap.
 
