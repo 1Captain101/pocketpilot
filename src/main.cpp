@@ -204,6 +204,7 @@ static bool barsDirty = false;
 static bool homeValid = false;
 static double homeLat = 0, homeLon = 0;
 static uint32_t homeArmMs = 0;
+static uint32_t presetArmMs = 0;  // P pressed, waiting for preset save digit 1-9
 // Work (double click Go button)
 static bool workValid = false;
 static double workLat = 0, workLon = 0;
@@ -676,13 +677,47 @@ static bool streetMatch(double rawLat, double rawLon, double &outLat, double &ou
 // Add (or update) a named preset in savedLocs. The Go button reaches the
 // presets in order: 3 = first saved preset, 4 = second, and so on.
 // Returns the savedLocs index, or -1 when the list is full.
+// Quick save for P then 1-9: write the current map point (or live GPS point)
+// into preset slot 1-9, like the map card "Save preset". Existing presets
+// keep their name and move here. A new slot takes the place name or
+// "Map point". Returns the savedLocs index, or -1 on failure.
+static int savePresetAt(int idx) {
+  if (idx < 0 || idx >= 24) return -1;
+  double la = vLat, lo = vLon;
+  if (follow && motion.live()) { la = motion.lat(); lo = motion.lon(); }
+  if (idx < (int)savedLocs.size()) {
+    savedLocs[idx].lat = la; savedLocs[idx].lon = lo;
+    savedSel = idx;
+    saveWpts();
+    return idx;
+  }
+  if (idx > (int)savedLocs.size()) {
+    char t[40]; snprintf(t, sizeof(t), "Save preset %d first", (int)savedLocs.size() + 1);
+    showToast(t);
+    return -1;
+  }
+  if (savedLocs.size() >= 24) { showToast("Preset list full"); return -1; }
+  char nm[32];
+  const char *base = "Map point";
+  if (pinValid && pinName[0] && geo::distM(pinLat, pinLon, la, lo) < 25.0) base = pinName;
+  snprintf(nm, sizeof(nm), "%.31s", base);
+  Waypoint w = {la, lo, ""};
+  strncpy(w.name, nm, 31); w.name[31] = 0;
+  savedLocs.push_back(w);
+  savedSel = idx;
+  saveWpts();
+  return idx;
+}
+
 static int addSavedPreset(double lat, double lon, const char *name) {
   if (!name || !name[0]) name = "Place";
   char nm[32];
   snprintf(nm, sizeof(nm), "%.31s", name);
   for (int i = 0; i < (int)savedLocs.size(); i++) {
     auto &s = savedLocs[i];
-    if (fabs(s.lat - lat) < 1e-5 && fabs(s.lon - lon) < 1e-5) {
+    if ((fabs(s.lat - lat) < 1e-5 && fabs(s.lon - lon) < 1e-5) || strcmp(s.name, nm) == 0) {
+      // Same place or same name: update the preset in place, like Home/Work.
+      s.lat = lat; s.lon = lon;
       strncpy(s.name, nm, 31); s.name[31] = 0;
       saveWpts();
       return i;
@@ -4386,7 +4421,7 @@ static void drawCoordView() {
       view.print("Rename: "); view.print(savedRenameBuf); view.print("_");
       view.setCursor(8, 97); view.print("Enter: save   Del: back");
     } else {
-      view.print("; . select   R: rename   Del: delete");
+      view.print("; . select   R: rename   Del: back");
       view.setCursor(8, 97); view.print("Enter: route here");
     }
     return;
@@ -6788,7 +6823,9 @@ static void drawSavedView() {
     } else if (r < shown - 1) view.fillRect(16, y + RH - 1, SCR_W - 32, 1, H_LINE);
     char nm[32], tag[8];
     strncpy(nm, quickBuf[idx].name, 31); nm[31] = 0;
-    strcpy(tag, idx < pins ? "PIN" : (idx < recEnd ? "REC" : "SAV"));
+    if (idx < pins) strcpy(tag, "PIN");
+    else if (idx < recEnd) strcpy(tag, "REC");
+    else snprintf(tag, sizeof(tag), "P%d", idx - recEnd + 1);
     int tw = view.textWidth(tag);
     view.setTextColor(H_TEXT);
     view.setCursor(16, y + 3);
@@ -7031,7 +7068,24 @@ static void playVoiceNow(const char *clip, const char *clip2 = nullptr) {
   if (!voicePlay(clip, clip2)) return;
   voiceLastMs = millis();
   uint32_t t0 = millis();
-  while ((M5Cardputer.Speaker.isPlaying() || voiceContLeft) && millis() - t0 < 6000) { gnss.poll(); voiceContTick(millis()); delay(10); }
+  while (millis() - t0 < 6000) {
+    gnss.poll(); voiceContTick(millis());
+    if (M5Cardputer.Speaker.isPlaying() || voiceContLeft) { delay(10); continue; }
+    if (voicePendN == 0) break;
+    // Start the next queued clip (for example the preset number) now.
+    char nc[24];
+    snprintf(nc, sizeof(nc), "%s", voicePend[0]);
+    for (int i = 1; i < voicePendN; i++) {
+      memcpy(voicePend[i - 1], voicePend[i], sizeof(voicePend[0]));
+      voicePendKind[i - 1] = voicePendKind[i];
+    }
+    voicePendN--;
+    voicePendMs = millis();
+    if (!voicePlayOne(nc)) { voicePendClear(); break; }
+    voiceLastMs = millis();
+    delay(10);
+  }
+  voicePendClear();
   delay(70);
   if (!M5Cardputer.Speaker.isPlaying() && !voiceContLeft && voiceBuf) {
     free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0;
@@ -7175,6 +7229,24 @@ static void goShortcut(int n) {
   }
 }
 
+// Show a saved preset on the Saved page with the rename box open. Both the
+// map card "Save preset" menu and P + 1-9 use this, so they behave the same.
+static void openPresetRename(int si) {
+  if (si < 0 || si >= (int)savedLocs.size()) return;
+  int nn = buildQuickDests(quickBuf, 40);
+  savedPageSel = 0;
+  for (int i = 0; i < nn; i++) {
+    if (strcmp(quickBuf[i].name, savedLocs[si].name) == 0 &&
+        fabs(quickBuf[i].lat - savedLocs[si].lat) < 1e-6 &&
+        fabs(quickBuf[i].lon - savedLocs[si].lon) < 1e-6) { savedPageSel = i; break; }
+  }
+  savedPageTop = savedPageSel >= 6 ? savedPageSel - 5 : 0;
+  savedRenaming = true; savedRenameIdx = si;
+  savedRenameBuf[0] = 0;
+  page = PAGE_SAVED;
+  dirty = true;
+}
+
 static void handleKeys() {
   M5Cardputer.update();
   auto &kb = M5Cardputer.Keyboard;
@@ -7236,6 +7308,22 @@ static void handleKeys() {
   else return;
 
   auto st = kb.keysState();
+  // P + 1-9: save the map point as preset 1-9, same as the map card menu:
+  // then open the rename box on the Saved page. Not while typing in a field.
+  bool typing = page == PAGE_SEARCH || (page == PAGE_COORD && (coordMode == 1 || (coordMode == 2 && savedRenaming))) || (page == PAGE_SAVED && savedRenaming) || (page == 0 && mapCard);
+  if (!repeat && presetArmMs) {
+    if (now - presetArmMs > 3000 || typing) {
+      presetArmMs = 0;
+    } else {
+      for (char c : st.word) {
+        if (c >= '1' && c <= '9') {
+          presetArmMs = 0;
+          openPresetRename(savePresetAt(c - '1'));
+          return;
+        }
+      }
+    }
+  }
   // Global menu shortcuts: 1 Explore, 2 Near me, 3 Go to, 4 Saved,
   // 5 Settings, 6 Info. Digits still type normally in input boxes.
   if (!repeat && !(page == PAGE_SEARCH || (page == PAGE_COORD && (coordMode == 1 || (coordMode == 2 && savedRenaming))) || (page == PAGE_SAVED && savedRenaming) || (page == 0 && mapCard))) {
@@ -7318,7 +7406,8 @@ static void handleKeys() {
         dirty = true; return;
       }
       if (st.tab) { coordMode = 0; dirty = true; return; }
-      if (st.del && !repeat && !savedLocs.empty()) { savedLocs.erase(savedLocs.begin() + savedSel); if (savedSel >= (int)savedLocs.size()) savedSel = max(0, (int)savedLocs.size() - 1); saveWpts(); dirty = true; return; }
+      if (st.del && !repeat) { coordMode = 0; dirty = true; return; }
+      if (st.del) return;
       if (st.enter && !repeat && !savedLocs.empty()) { waypoints.push_back(savedLocs[savedSel]); wptSel = (int)waypoints.size() - 1; saveWpts(); coordMode = 0; showToast("Added saved loc"); dirty = true; return; }
       for (char ch : st.word) {
         if (ch == ';' && savedSel > 0) savedSel--;
@@ -7332,7 +7421,7 @@ static void handleKeys() {
       dirty = true; return;
     }
     // Where to? list: pick a row and go. One Enter starts the route.
-    // Del removes a Recent or Saved row; on any other row it goes back.
+    // Del removes a Recent row; on any other row (Home, Work, Saved) it goes back.
     if (st.tab && !repeat) { page = PAGE_HOME; dirty = true; return; }
     int n = buildWhereList();
     if (whereSel >= n) whereSel = n - 1;
@@ -7342,10 +7431,6 @@ static void handleKeys() {
       if (it.src == 1 && it.idx < recents.size()) {
         deleteRecentAt(it.idx);
         showToast("Recent deleted");
-      } else if (it.src == 2 && it.idx < savedLocs.size()) {
-        savedLocs.erase(savedLocs.begin() + it.idx);
-        saveWpts();
-        showToast("Saved place deleted");
       } else {
         page = PAGE_HOME; dirty = true; return;
       }
@@ -7481,12 +7566,27 @@ static void handleKeys() {
           while (len > 0 && src[len - 1] == ' ') len--;
           if (len > 31) len = 31;
           if (len > 0) {
-            memcpy(savedLocs[savedRenameIdx].name, src, len);
-            savedLocs[savedRenameIdx].name[len] = 0;
-            saveWpts();
+            char cand[32]; memcpy(cand, src, len); cand[len] = 0;
+            int cur = savedRenameIdx, dup = -1;
+            for (int i = 0; i < (int)savedLocs.size(); i++)
+              if (i != cur && strcmp(savedLocs[i].name, cand) == 0) { dup = i; break; }
+            if (dup >= 0) {
+              // Typing an existing preset name overrides that preset in place.
+              savedLocs[dup].lat = savedLocs[cur].lat;
+              savedLocs[dup].lon = savedLocs[cur].lon;
+              savedLocs.erase(savedLocs.begin() + cur);
+              saveWpts();
+              showToast("Preset updated");
+            } else {
+              memcpy(savedLocs[cur].name, cand, len);
+              savedLocs[cur].name[len] = 0;
+              saveWpts();
+            }
           }
         }
-        savedRenaming = false; savedRenameIdx = -1; dirty = true; return;
+        savedRenaming = false; savedRenameIdx = -1;
+        { int nn = buildQuickDests(quickBuf, 40); if (savedPageSel >= nn) savedPageSel = nn ? nn - 1 : 0; }
+        dirty = true; return;
       }
       if (st.tab) { savedRenaming = false; savedRenameIdx = -1; dirty = true; return; }
       if (st.del) {
@@ -7511,16 +7611,7 @@ static void handleKeys() {
         if (savedPageSel >= nn) savedPageSel = nn ? nn - 1 : 0;
         dirty = true; return;
       }
-      for (int i = 0; i < (int)savedLocs.size(); i++) {
-        if (strcmp(savedLocs[i].name, q.name) == 0 && fabs(savedLocs[i].lat - q.lat) < 1e-5 && fabs(savedLocs[i].lon - q.lon) < 1e-5) {
-          savedLocs.erase(savedLocs.begin() + i);
-          saveWpts();
-          showToast("Saved place deleted");
-          int nn = buildQuickDests(quickBuf, 40);
-          if (savedPageSel >= nn) savedPageSel = nn ? nn - 1 : 0;
-          dirty = true; return;
-        }
-      }
+      // Saved presets stay, like Home and Work. Del goes back instead.
     }
     if (st.del) { page = PAGE_HOME; dirty = true; return; }
     if ((st.enter || (aRight && !repeat)) && n > 0) {
@@ -7607,19 +7698,7 @@ static void handleKeys() {
         // and O-NAV Sync. Ask for the name at once on the Saved page.
         mapCard = 0;
         int si = addSavedPreset(cardLat, cardLon, cardName);
-        if (si >= 0) {
-          int nn = buildQuickDests(quickBuf, 40);
-          savedPageSel = 0;
-          for (int i = 0; i < nn; i++) {
-            if (strcmp(quickBuf[i].name, savedLocs[si].name) == 0 &&
-                fabs(quickBuf[i].lat - savedLocs[si].lat) < 1e-6 &&
-                fabs(quickBuf[i].lon - savedLocs[si].lon) < 1e-6) { savedPageSel = i; break; }
-          }
-          savedPageTop = savedPageSel >= 6 ? savedPageSel - 5 : 0;
-          savedRenaming = true; savedRenameIdx = si;
-          savedRenameBuf[0] = 0;
-          page = PAGE_SAVED;
-        }
+        openPresetRename(si);
         dirty = true;
       } else {
         // Mark this place for O-NAV Sync (download tiles/places/roads here).
@@ -7902,7 +7981,10 @@ static void handleKeys() {
             if (VOL_LEVELS[volIdx]) M5Cardputer.Speaker.tone(1300, 100);
             break;
           }
-          case 'p': case 'P': saveSyncPoint(); break;
+          case 'p': case 'P':
+            presetArmMs = millis();
+            showToast("Save preset: press 1-9");
+            dirty = true; break;
           case 's': case 'S': searchRoute = false; searchReturnPage = 0; pickForWpt = false; page = PAGE_SEARCH; openRecentPlaces(); dirty = true; break;
           case 'h': case 'H': page = 3; dirty = true; break;
         }

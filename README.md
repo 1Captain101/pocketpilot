@@ -68,9 +68,11 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 ## What's new in v1.1.1
 
 - **Walk routes stay on pavements and footways.** Footways and paths are preferred over road centres in Walk mode.
+- **Hard places still route.** When a place is hard to route, a last-resort pass tries deeper splits and looser checks, so you get a real route instead of a straight line.
 - **Cleaner help screen.** The **H** help page uses two colours (keys and actions), lists **S** for search, and drops the old **G** Home shortcut because the **Go** button already routes Home.
 - **Clear Sync hints when map data is missing.** "No map tiles here", "No roads", and "No places" messages now tell you to download with **O-NAV-Sync**. The `/map/tiles` startup note also points to Sync.
-- **Better presets.** Save more than one preset from the map menu, name it at once, rename it later with **R** on **Saved & Recent**, and pick any preset as a centre in **O-NAV-Sync**.
+- **Better presets.** Save more than one preset from the map menu. Press **P** then **1**–**9** to save into a preset slot and open the same rename box as the menu. Saving a place with the same name or at the same spot updates that preset. Saved presets stay on the list: **Del** goes back, and you save over a preset to change it. Rename with **R** on **Saved & Recent**, and pick any preset as a centre in **O-NAV-Sync**.
+- **Voice says the preset number.** Routes from the **Go** button now say the preset number, such as "Routing to preset 3".
 - **Sync downloads:** 5 km and 10 km places now save. Sync skips areas you already have (tiles, places, roads) and says so.
 
 ## What's new in v1.1.0
@@ -170,7 +172,7 @@ Sync is a small firmware that runs on the Cardputer. It saves the map files to t
 2. On the Cardputer: **Launcher → SD → `O-NAV-Sync.bin` → Install**.
 3. Start **O-NAV Sync**.
 4. Press **4** for **WiFi setup**. Scan, pick your 2.4 GHz network, type the password, and connect.
-5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (saved with **P** in O-NAV), **Use my location (GPS)**, a saved preset from O-NAV, or **Type lat, lon**. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
+5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (the Sync point saved from the O-NAV map card), **Use my location (GPS)**, a saved preset from O-NAV, or **Type lat, lon**. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
 6. Press **2** for **Places for an area**. Choose 1–10 km around your centre. This fills search and Near me.
 7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets, footpaths and park paths. **10 km** saves main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
 8. Wait for the "saved" message. Press **Enter** or **Tab** to go back.
@@ -260,25 +262,26 @@ Put the Cardputer in a pocket or bag and let it talk to you.
 
 ## Save a place (and reuse it with Go)
 
-One key does two jobs. The **Sync point** is both a saved place and the map download centre.
+The **Sync point** is both a saved place and the map download centre. It is separate from presets.
 
-1. To save where you are: press **F** to follow your position, then press **P**. The app shows `Sync point 51.xxxx, -0.xxxx` and stores it on the SD card.
-2. To save a place on the map instead: pan the crosshair there, press **Enter**, pick **Sync point**, and press **Enter** again.
-3. The place is saved as **Sync point**. It is written to `/map/sync_point.txt` and `/map/saved.txt`.
+1. To save a place: pan the crosshair there (or press **F** to follow your position), press **Enter**, pick **Sync point**, and press **Enter** again.
+2. The place is saved as **Sync point**. It is written to `/map/sync_point.txt` and `/map/saved.txt`.
 
 What you can do with it:
 - In **O-NAV-Sync**, choose **Map app point** as the centre for tiles, places, or roads.
-- On the Cardputer from any screen (even with the screen off), press the **Go** button quickly: **1 press = route Home**, **2 presses = route Work**, **3 presses = route Sync point**. More saved places, if present, follow after that in order.
+- On the Cardputer from any screen (even with the screen off), press the **Go** button quickly: **1 press = route Home**, **2 presses = route Work**, **3 presses = route the first saved place**. More saved places follow in order. The Sync point counts as a saved place.
 - It also appears in **Saved & Recent** (press **4**) and in **Go to** (press **3**).
 
-To change it, save a new Sync point with **P**. The old Sync point is replaced.
+To change it, save a new Sync point. The old Sync point is replaced.
 
 ### Save places as presets (more than one)
 
 - On the map: pan the crosshair to a place, press **Enter**, pick **Save preset**, then press **Enter**. Type a name and press **Enter**, or leave it empty to keep the place name. Press **Tab** to keep the name and go back.
-- Press **4** (Saved & Recent) to see every preset. On a preset, press **R** to rename it, **Del** to delete it, and **Enter** to route there.
-- You can save up to 24 presets. They also show in **Go to** (press **3**), on the **Go** button (3 presses = preset 1, 4 presses = preset 2, and so on), and in **O-NAV-Sync** as preset places for the map centre.
-- Rename a preset at any time: press **4**, pick the preset, press **R**, type the new name, press **Enter**.
+- Quick save: press **P**, then a digit **1**–**9**. The app saves the map point into preset slot 1–9 and opens the same rename box as the menu. Press **Enter** to keep the name, or type a new name and press **Enter**. To fill slot 2, save slot 1 first.
+- A saved preset keeps its name when you save over it. If you save a place with the same name or at the same spot as another preset, the app updates that preset.
+- Press **4** (Saved & Recent) to see every preset. On a preset, press **R** to rename it, and **Enter** to route there. Saved presets do not delete with **Del**; **Del** goes back. Save over a preset to change it.
+- You can save up to 24 presets. They also show in **Go to** (press **3**), on the **Go** button (3 presses = first saved place, 4 presses = second saved place, and so on), and in **O-NAV-Sync** as preset places for the map centre.
+- Rename a preset at any time: press **4**, pick the preset, press **R**, type the new name, press **Enter**. If you type the name of another preset, that preset is updated and the old entry is removed.
 
 ---
 
@@ -305,15 +308,15 @@ To change it, save a new Sync point with **P**. The old Sync point is replaced.
 | `L` | Volume down: one step back through the same list as `M` |
 | `T` | Trail on / off |
 | `I` | Route simulator on / off. Needs an active route. Moves a fake position along the route at the real speed of the mode (the same speed the ETA uses: Walk 3 mph / 5 km/h, Cycle 10 mph / 15 km/h, Drive 20 mph / 30 km/h), so prompt timing and the gaps between prompts are realistic. Top bar shows `SIM`. While on: `,` `/` skip 100 m back/forward along the route, `;` `.` skip 1 km. Press `I` again to stop and return to the real GPS position; this also clears `Start here`. On the map card, `Start here` moves the app's location to that map point: routes, Near me, search distances and guidance all start there. |
-| `P` | Save the current place as **Sync point** (used by Sync and by the Go button) |
+| `P` | Press `P`, then `1`–`9`: save the map point as preset slot 1–9 and open the rename box (same as **Save preset** in the map menu) |
 | `B` | Brightness |
 | `N` | Night mode: day / night / auto |
 | `D` | Auto-sleep time |
 | `C` | Clear track, search pin, and route |
 | `H` | Help |
-| `Del` | Back from a page or list. In a list, deletes the selected item |
+| `Del` | Back from a page or list. In a list, deletes the selected recent place. Saved presets stay; save over them to change them |
 | `Tab` | Cancel / go back in a list or input box (Search, Go to, Saved, coordinate input). It does not switch main pages |
-| `Go` button | Press 1: Home, 2: Work, 3: Sync point (first saved place), 4 and up: more saved places. Works with the screen off |
+| `Go` button | Press 1: Home, 2: Work, 3 and up: saved places in order (a Sync point counts as a saved place). Works with the screen off |
 
 ---
 

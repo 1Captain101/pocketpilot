@@ -44,13 +44,15 @@ Pick **Cardputer-Adv** only. Do not pick the original Cardputer.
 ```markdown
 O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offline GPS navigator that talks you through the walk. No phone, no mobile data, no cloud.
 
-**v1.1.1 is the latest update.** Walks stay on footways, the Help screen is cleaner, missing map data points to O-NAV Sync, and presets are easier to save, rename, and use in Sync.
+**v1.1.1 is the latest update.** Walks stay on footways, hard places still get a route, the Help screen is cleaner, missing map data points to O-NAV Sync, and presets are easier to save, rename, and use in Sync.
 
 **New and improved in v1.1.1**
 - **Walk routes stay on pavements and footways.** Footways and paths are preferred over road centres in Walk mode, and dead-end islands at junctions no longer cause false fork prompts.
+- **Hard places still route.** When a place is hard to route, a last-resort pass tries deeper splits and looser checks, so you get a real route instead of a straight line.
 - **Cleaner Help screen (H):** keys and actions use two colours, **S** for search is listed, and the old **G** Home shortcut is gone because the **Go** button already routes Home.
 - **Sync hints when map data is missing:** no tiles, no roads, and no places screens now say to download with **O-NAV-Sync**.
-- **Better presets:** save many presets from the map menu, name one at once, rename it with **R** on Saved & Recent, and pick any preset as a centre in **O-NAV-Sync**.
+- **Better presets:** save many presets from the map menu. Press **P** then **1**–**9** to save a preset slot and open the same rename box as the menu. Saving a place with the same name or at the same spot updates that preset. Saved presets stay on the list: **Del** goes back, and you save over a preset to change it. Rename with **R** on Saved & Recent, and pick any preset as a centre in **O-NAV-Sync**.
+- **Voice says the preset number.** Routes from the **Go** button now say the preset number, such as "Routing to preset 3".
 - **Sync downloads:** 5 km and 10 km places now save. Sync skips tiles, places, and roads you already have and says so.
 
 **Also included from v1.1.0**
@@ -101,7 +103,7 @@ https://github.com/1Captain101/pocketpilot
 
 **Version description**
 ```
-Version 1.1.1: walks stay on footways, cleaner help screen, clearer Sync hints when map data is missing, and better presets (save many, name them at save, rename on the Saved page, and use them in O-NAV Sync).
+Version 1.1.1: walks stay on footways, hard places still get a real route, cleaner help screen, clearer Sync hints when map data is missing, better presets (P + 1-9 quick save, rename on the Saved page, save over a preset to change it), Go button routes say the preset number, and presets work in O-NAV Sync.
 ```
 
 **Firmware package**

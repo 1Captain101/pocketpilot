@@ -53,7 +53,7 @@ If the password fails, check the password and make sure the network is **2.4 GHz
 
 1. From the home screen, press `1` for **Map tiles**.
 2. Pick the centre of your map:
-   - **Map app point:** the place you saved with `P` in O-NAV (the Sync point). This only appears if you have saved one.
+   - **Map app point:** the Sync point you saved in O-NAV with **Enter → Sync point**. This only appears if you have saved one.
    - **Use my location (GPS):** uses the GNSS cap. Put the Cardputer near a window or outside and wait for **GPS fix found**. Press `Enter` to use it.
    - **A preset place:** each preset you saved in O-NAV (crosshair **Enter → Save preset**, then type a name). O-NAV writes them to `/map/presets.txt`. Names follow any rename you make on the O-NAV **Saved & Recent** page. Older O-NAV builds save presets only in `/map/saved.txt`; Sync reads that too.
    - **Type lat, lon:** type latitude, press `Enter`, type longitude, press `Enter`. Use digits, `-`, and `.` only.
