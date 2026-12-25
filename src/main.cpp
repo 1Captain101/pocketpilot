@@ -1001,12 +1001,12 @@ static void cleanRoutePts(std::vector<RoutePt> &p) {
       double abl = geo::distM(a.lat, a.lon, b.lat, b.lon);
       double bcl = geo::distM(b.lat, b.lon, pt.lat, pt.lon);
       double acl = geo::distM(a.lat, a.lon, pt.lat, pt.lon);
-      if (abl < 0.5 || bcl < 0.5) { w--; continue; }
       // Keep the point before a road-type change, so the path prompt can see
       // where the route leaves a street or a footpath.
       if (b.cls && pt.cls && b.cls != pt.cls) break;
       // Keep junction nodes: a turn is measured at the junction node.
       if (b.xing) break;
+      if (abl < 0.5 || bcl < 0.5) { w--; continue; }
       double cosL = cos(geo::d2r((a.lat + pt.lat) * 0.5));
       double bx = (b.lon - a.lon) * cosL * M, by = ((double)b.lat - a.lat) * M;
       double cx = (pt.lon - a.lon) * cosL * M, cy = ((double)pt.lat - a.lat) * M;
@@ -2374,7 +2374,7 @@ static bool stitchHiEnds(std::vector<RoutePt> &sp, double &sm, double lat1, doub
       double hm = 0;
       if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 6000.0, sp[p2].lat, sp[p2].lon, lat2, lon2, hp, hm) && hp.size() >= 2 &&
           geo::distM(hp.front().lat, hp.front().lon, sp[p2].lat, sp[p2].lon) <= 60.0 &&
-          geo::distM(hp.back().lat, hp.back().lon, lat2, lon2) <= 60.0) {
+          geo::distM(hp.back().lat, hp.back().lon, lat2, lon2) <= 200.0) {
         ns.clear();
         ns.reserve(p2 + 1 + hp.size());
         for (size_t i = 0; i <= p2; i++) ns.push_back(sp[i]);
@@ -4469,11 +4469,11 @@ struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int next
 // driving speed: the old 45 m cap could say "now" about 50 yards early.
 static double turnNowM() {
   double sp = motion.live() ? (double)motion.speedKmh() / 3.6 : 0.0;
-  if (sp < 0.5) return etaMode == 0 ? 12.0 : (etaMode == 1 ? 14.0 : 22.0);
-  // Walk: 8 m gives about five seconds of lead, so a 1 Hz GPS update (with
-  // its jitter) still hears "Now, turn left" before the corner is passed.
-  double lo = etaMode == 0 ? 8.0 : (etaMode == 1 ? 8.0 : 14.0);
-  double hi = etaMode == 0 ? 12.0 : (etaMode == 1 ? 20.0 : 30.0);
+  if (sp < 0.5) return etaMode == 0 ? 15.0 : (etaMode == 1 ? 14.0 : 22.0);
+  // Walk: 12-18 m gives about nine seconds of lead, so a 1 Hz GPS update
+  // (with its jitter) still hears "Now, turn left" before the corner is passed.
+  double lo = etaMode == 0 ? 12.0 : (etaMode == 1 ? 8.0 : 14.0);
+  double hi = etaMode == 0 ? 18.0 : (etaMode == 1 ? 20.0 : 30.0);
   double m = sp * 2.2;
   if (m < lo) m = lo; else if (m > hi) m = hi;
   return m;
@@ -4634,14 +4634,19 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     // when the bearing changes by more than 35 degrees. This stops prompts on
     // degree-2 curves along a continuous footpath.
     if ((activeRoute[j].xing & 0x0F) == 0) {
-      if (inCls == 0 || outCls == 0 || inCls == outCls) return NAV_NONE;
-      if (a <= 35.0) return NAV_NONE;
+      if (inCls == 0 || outCls == 0) return NAV_NONE;
+      if (inCls == outCls) {
+        // Walk: a sharp footpath corner gets a turn prompt. Gentle bends and
+        // zigzags stay quiet, so the walker just follows the pavement.
+        if (!(etaMode == 0 && inCls == 5 && a >= 60.0)) return NAV_NONE;
+      } else if (a <= 35.0) return NAV_NONE;
     }
     // Walk or Cycle along one footpath: a bend or zigzag of the path is not a
     // junction decision, even at a node where another path joins from the
     // side or behind. Only a real split (another way continues ahead) is a
     // fork worth a prompt; otherwise the path just bends, so keep quiet.
-    if (etaMode <= 1 && inCls == 5 && outCls == 5 && !split) return NAV_NONE;
+    // Walk keeps a sharp corner of 60 degrees or more.
+    if (inCls == 5 && outCls == 5 && !split && !(etaMode == 0 && a >= 60.0)) return NAV_NONE;
     // Keep/bear hints only for shallow forks (under 45 deg, 50 on a path).
     // A normal corner is a turn, and a tight one (120 deg or more) is sharp.
     // A path fork of only a few degrees (the path just carries on) is quiet.
