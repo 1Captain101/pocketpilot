@@ -10,7 +10,7 @@ Sync does not guide you on a route. Use O-NAV for navigation. You only need Sync
 - A microSD card formatted as **FAT32**.
 - A **2.4 GHz WiFi** network with internet access. Sync does not use 5 GHz WiFi.
 - **M5Launcher** on the Cardputer. It lets O-NAV and O-NAV-Sync stay installed together. If you do not have M5Launcher, install it first: https://bmorcelli.github.io/Launcher/webflasher.html
-- The files from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0
+- The files from the release page: https://github.com/1Captain101/pocketpilot/releases/latest
 
 The Cap LoRa-1262 GNSS cap is only needed if you choose **Use my location (GPS)** as the map centre. You can type coordinates or use a Sync point without the cap.
 
@@ -55,7 +55,7 @@ If the password fails, check the password and make sure the network is **2.4 GHz
 2. Pick the centre of your map:
    - **Map app point:** the place you saved with `P` in O-NAV (the Sync point). This only appears if you have saved one.
    - **Use my location (GPS):** uses the GNSS cap. Put the Cardputer near a window or outside and wait for **GPS fix found**. Press `Enter` to use it.
-   - **A preset place:** if present in `/map/presets.txt`.
+   - **A preset place:** each preset you saved in O-NAV (crosshair **Enter → Save preset**, then type a name). O-NAV writes them to `/map/presets.txt`. Names follow any rename you make on the O-NAV **Saved & Recent** page. Older O-NAV builds save presets only in `/map/saved.txt`; Sync reads that too.
    - **Type lat, lon:** type latitude, press `Enter`, type longitude, press `Enter`. Use digits, `-`, and `.` only.
 3. On **Area & zoom**, choose the size and detail:
    - `;` and `.` choose the row: **Radius** or **Max Z**.
@@ -84,11 +84,13 @@ Places fill **Near me** and search in O-NAV.
 3. Pick a radius with `,` and `/`: **1 km, 2 km, 3 km, 5 km, 10 km**.
 4. Press `Enter` to download. Press `Tab` to stop.
 
-Sync asks OpenStreetMap for data and can retry up to 3 times. It can take a few minutes. When it finishes, the screen shows the number of places and keys, and **Saved in /map/places/**.
+Sync asks OpenStreetMap for data and can retry up to 3 times. It can take a few minutes. When it finishes, the screen shows the number of places and keys, and **Saved in /map/places/**. A full list saves up to 1500 places. This is not an error.
+
+If the area is already saved (both `area_....dat` and `.idx` exist), Sync skips the WiFi download and shows **Already saved**. To fetch a larger area for the same place, delete the old area files first.
 
 If it shows **No places found**, try a larger radius or run it again. Restart O-NAV after the download so search and Near me use the new files.
 
-Places are saved as `/map/places/area_....dat` and `/map/places/area_....idx`.
+Places are saved as `/map/places/area_....dat` and `/map/places/area_....idx`. Sync also skips tiles and road files you already have, and tells you what it skipped on the result screen.
 
 ## Step 4: Download roads
 

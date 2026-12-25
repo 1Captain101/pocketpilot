@@ -33,7 +33,12 @@ void MapRenderer::clearCache() { memset(g_cache, 0, sizeof(g_cache)); }
 
 
 struct Pack { char path[40]; uint64_t kmin, kmax; uint32_t count; };
-static Pack g_packs[16];
+// A large Z19 tile area can span far more than 16 24 MB packs. Since the
+// packer sorts by zoom, stopping early hides the highest zoom levels even
+// though those files are present on the SD card. 128 entries cover 3 GB of
+// default-sized packs while keeping the metadata footprint modest.
+static const int MAX_TILE_PACKS = 128;
+static Pack g_packs[MAX_TILE_PACKS];
 static int g_packCount = 0;
 static File g_packFile;
 static int g_packOpen = -1;
@@ -63,7 +68,7 @@ static void loadPacks() {
   g_packCount = 0;
   File dir = SD.open("/map/tiles");
   if (!dir || !dir.isDirectory()) return;
-  for (File f = dir.openNextFile(); f && g_packCount < 16; f = dir.openNextFile()) {
+  for (File f = dir.openNextFile(); f && g_packCount < MAX_TILE_PACKS; f = dir.openNextFile()) {
     const char *n = f.name();
     const char *base = strrchr(n, '/');
     base = base ? base + 1 : n;

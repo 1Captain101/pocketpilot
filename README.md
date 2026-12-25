@@ -65,9 +65,17 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 
 ---
 
+## What's new in v1.1.1
+
+- **Walk routes stay on pavements and footways.** Footways and paths are preferred over road centres in Walk mode.
+- **Cleaner help screen.** The **H** help page uses two colours (keys and actions), lists **S** for search, and drops the old **G** Home shortcut because the **Go** button already routes Home.
+- **Clear Sync hints when map data is missing.** "No map tiles here", "No roads", and "No places" messages now tell you to download with **O-NAV-Sync**. The `/map/tiles` startup note also points to Sync.
+- **Better presets.** Save more than one preset from the map menu, name it at once, rename it later with **R** on **Saved & Recent**, and pick any preset as a centre in **O-NAV-Sync**.
+- **Sync downloads:** 5 km and 10 km places now save. Sync skips areas you already have (tiles, places, roads) and says so.
+
 ## What's new in v1.1.0
 
-- **Clearer voice prompts:** the route start says the compass heading ("Head north"). Forks, junctions, and short back-to-back turns get better prompts. The voice pack now has 220 clips.
+- **Clearer voice prompts:** the route start says the compass heading ("Head north"). Forks, junctions, and back-to-back turns get better prompts. The next turn now comes with its distance ("Turn left, then in half a mile, turn right."). The voice pack now has 222 clips.
 - **Better routes:** the router skips dead ends and pass-through loops. Large routes keep the road nodes at the start and goal when memory is tight.
 - **Steadier walk dot:** the step length adjusts to your stride. The dot matches your walk path at the route start and on the map, and it holds the path near junctions.
 - **More reliable Sync downloads:** road downloads now finish on large areas (no fixed 30-second cut-off, and the road builder fits in the Cardputer memory while WiFi sleeps). A plain-HTTP mirror is tried first, and a busy server gets a longer pause.
@@ -83,7 +91,7 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 - **Offline place search** by English name, pinyin, or airport code.
 - **Near me** list for quick nearby places, plus **Home**, **Work**, saved places, and recent trips.
 - **Street routing** for short and long legs, with automatic reroute when you leave the route.
-- **Voice guidance** from a compact voice pack: distance prompts, “Continue straight for 200 yards, then turn right.”, distance updates on long legs, “In 100 yards, turn right onto the footpath.”, “Turn left. Now.”, “Turn left, then turn right.”, “Keep left at the fork.”, “Cross the road.”, Cycle path prompts (“Turn right onto the footpath.”, “Follow the path to the road.”, “Continue along the footpath.”), “Off route.”, “Rerouting.”, “Back on route.”, and ETA with the time (“Estimated arrival time” then the time). “Now” prompts follow your speed. A beep marks each turn passed, before the next prompt. At the route start the voice says the compass heading (“Head north”). Shallow turns: Walk “Keep right” (or “Keep right at the fork”), Cycle and Drive “Slight right”, with the distance in the advance prompt (“In 200 yards, slight right”). Real junctions add “at the next junction”. There is no lane data, so the voice never says “Stay in the lane”.
+- **Voice guidance** from a compact voice pack: distance prompts, “Continue straight for 200 yards, then turn right.”, distance updates on long legs, “In 100 yards, turn right onto the footpath.”, “Turn left. Now.”, “Turn left, then turn right.”, “Turn left, then in 10 yards, make a sharp right.”, “In 100 yards, turn left, then in half a mile, turn right.”, “Keep left at the fork.”, “Cross the road.”, Cycle path prompts (“Turn right onto the footpath.”, “Follow the path to the road.”, “Continue along the footpath.”), “Off route.”, “Rerouting.”, “Back on route.”, and ETA with the time (“Estimated arrival time” then the time). “Now” prompts follow your speed. A beep marks each turn passed, before the next prompt. At the route start the voice says the compass heading (“Head north”). Shallow turns: Walk “Keep right” (or “Keep right at the fork”), Cycle and Drive “Slight right”, with the distance in the advance prompt (“In 200 yards, slight right”). Real junctions add “at the next junction”. There is no lane data, so the voice never says “Stay in the lane”.
 - **Walk-friendly prompts:** path forks, park and estate path entries, road crossings, short-leg chaining, and no false turns on smooth curves.
 - **Live heading and speed** from GPS plus the built-in motion sensor. Short dead reckoning bridges a brief GPS drop.
 - **Sky plot and info pages** with satellites, signal strength, altitude, speed, heading, battery, and SD status.
@@ -111,7 +119,7 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 
 1. If your Cardputer does not have M5Launcher yet, open the Launcher web flasher: https://bmorcelli.github.io/Launcher/webflasher.html
 2. Pick **Cardputer ADV** and install M5Launcher. You can also install it from WebBurner: https://burner.m5stack.com
-3. Download the O-NAV files from the release page: https://github.com/1Captain101/pocketpilot/releases/tag/v1.1.0
+3. Download the O-NAV files from the release page: https://github.com/1Captain101/pocketpilot/releases/latest
 4. Continue with the quick start below.
 
 **WebBurner users:** the WebBurner download (`O-NAV-merged.bin`) is a full USB flash of the main O-NAV app only. It does not include O-NAV-Sync, `voice.pak`, or maps. For the easiest setup, install M5Launcher and use `O-NAV.bin` and `O-NAV-Sync.bin` instead.
@@ -162,7 +170,7 @@ Sync is a small firmware that runs on the Cardputer. It saves the map files to t
 2. On the Cardputer: **Launcher → SD → `O-NAV-Sync.bin` → Install**.
 3. Start **O-NAV Sync**.
 4. Press **4** for **WiFi setup**. Scan, pick your 2.4 GHz network, type the password, and connect.
-5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (saved with **P** in O-NAV), **Use my location (GPS)**, or **Type lat, lon**. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
+5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (saved with **P** in O-NAV), **Use my location (GPS)**, a saved preset from O-NAV, or **Type lat, lon**. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
 6. Press **2** for **Places for an area**. Choose 1–10 km around your centre. This fills search and Near me.
 7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets, footpaths and park paths. **10 km** saves main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
 8. Wait for the "saved" message. Press **Enter** or **Tab** to go back.
@@ -238,7 +246,7 @@ Put the Cardputer in a pocket or bag and let it talk to you.
 - **Double-tap the device** to hear the current prompt and ETA again.
 - **Auto-sleep** turns the screen off while GPS, tracking, and voice keep working.
 - **Dim wake** turns the screen on at low brightness about 50 m before a manoeuvre, then sleeps again shortly after you pass it.
-- **Close turns** are chained: “Turn left, then turn right.”
+- **Turns ahead** are chained with the gap to the next turn: “Turn left, then in 10 yards, make a sharp right.” For a longer leg: “Turn left, then in half a mile, turn right.” Close turns (gap under 5 m) say just “then turn right”. The next turn is named up to 2 miles ahead (3 miles in Drive).
 - **After a turn** the next one is announced like a car satnav: “Continue straight for 200 yards, then turn right.”
 - **Each turn is said three times at most**: the “Continue straight … then …” line after the last turn, one advance prompt (“In 100 yards, turn right.” — 200 yd Cycle, 300 yd Drive), and the action at the turn (“Turn right. Now.”, “Keep right.”). No repeated prompts every 50 yards, and **Keep left/right** only for a real shallow fork (under 45°); tighter corners are “Turn left/right” or “Sharp left/right” from 120°.
 - **Short walking legs** never say a wrong distance. A turn 15 m away is just “Turn right. Now.”
@@ -265,6 +273,13 @@ What you can do with it:
 
 To change it, save a new Sync point with **P**. The old Sync point is replaced.
 
+### Save places as presets (more than one)
+
+- On the map: pan the crosshair to a place, press **Enter**, pick **Save preset**, then press **Enter**. Type a name and press **Enter**, or leave it empty to keep the place name. Press **Tab** to keep the name and go back.
+- Press **4** (Saved & Recent) to see every preset. On a preset, press **R** to rename it, **Del** to delete it, and **Enter** to route there.
+- You can save up to 24 presets. They also show in **Go to** (press **3**), on the **Go** button (3 presses = preset 1, 4 presses = preset 2, and so on), and in **O-NAV-Sync** as preset places for the map centre.
+- Rename a preset at any time: press **4**, pick the preset, press **R**, type the new name, press **Enter**.
+
 ---
 
 ## Controls
@@ -281,13 +296,13 @@ To change it, save a new Sync point with **P**. The old Sync point is replaced.
 | `1` `2` `3` | Explore / Near me / Go to |
 | `4` `5` `6` | Saved & Recent / Settings / Info |
 | `S` | Search places (Find). Enter shows the selected place on the map with a pin; it does not start a route. To route there, use Go to, Space, or Enter on a Go to / Near me result. |
-| `G` | Route Home and start guidance |
 | `J` `J` | Set Home. `J` then `Del` deletes it |
 | `K` `K` | Set Work. `K` then `Del` deletes it |
 | `E` | Travel mode: Walk / Cycle / Drive |
 | `U` | Units: UK or Metric |
 | `V` | Voice on / off |
-| `M` | Volume |
+| `M` | Volume up: Min, Low, Mid, High, Max |
+| `L` | Volume down: one step back through the same list as `M` |
 | `T` | Trail on / off |
 | `I` | Route simulator on / off. Needs an active route. Moves a fake position along the route at the real speed of the mode (the same speed the ETA uses: Walk 3 mph / 5 km/h, Cycle 10 mph / 15 km/h, Drive 20 mph / 30 km/h), so prompt timing and the gaps between prompts are realistic. Top bar shows `SIM`. While on: `,` `/` skip 100 m back/forward along the route, `;` `.` skip 1 km. Press `I` again to stop and return to the real GPS position; this also clears `Start here`. On the map card, `Start here` moves the app's location to that map point: routes, Near me, search distances and guidance all start there. |
 | `P` | Save the current place as **Sync point** (used by Sync and by the Go button) |

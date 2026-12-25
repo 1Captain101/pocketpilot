@@ -85,7 +85,7 @@ static bool placesOk = false;
 static char sQuery[32] = "";
 static PlaceRec sRes[20];
 static int sCount = 0, sSel = 0, sTop = 0;
-static bool sPending = false, sSearched = false, sNearby = false;
+static bool sPending = false, sSearched = false, sNearby = false, sRecentPlaces = false;
 static uint32_t sTypedMs = 0;
 // Last Near me list. Reopening Near me from the same spot for 3 minutes
 // reuses it, so the SD card is not read again for the same answer.
@@ -110,7 +110,8 @@ static int activeRouteMode = -1;  // travel mode that built activeRoute (-1 unkn
 static const float ETA_MPH[] = {3.0f, 10.0f, 20.0f};  // UK: walk, cycle, drive (city)
 static const float ETA_KMH_METRIC[] = {5.0f, 15.0f, 30.0f};
 static bool ukUnits = true;  // true: miles, yards, mph. false: km, m, km/h (key U)
-static int volIdx = 4;  // speaker volume step 0..4 (key M), default Max
+static int volIdx = 4;  // volume step 0..4 (key M / L), default Max
+static const int VOL_STEPS = 5;
 static const uint8_t VOL_LEVELS[] = {100, 150, 200, 230, 255};
 static const char *VOL_NAMES[] = {"Min", "Low", "Mid", "High", "Max"};
 static const char *ETA_NAMES[] = {"Walk", "Cycle", "Drive"};
@@ -122,10 +123,48 @@ static int voiceClipCount();
 static const char *voiceDirName();
 static uint8_t *voiceBuf = nullptr;
 static size_t voiceBufCap = 0;  // reusable voice buffer, freed before routing
-static char voiceNextClip[24] = "";  // "for X" clip to say after the straight clip
-static char voiceAfterNextClip[24] = "";  // second part of a queued compound prompt
-static int voiceNextKind = 0;  // 0 = plain straight only, 1 = any continuation
-static uint32_t voiceNextMs = 0;
+// A long clip plays in chunks. Two half buffers (VOICE_HALF each, 0.5 s at
+// 12 kHz) are queued one after the other on one speaker channel, so the
+// next chunk is already waiting when the current one ends: no gap and no
+// breakup. Total voice RAM stays VOICE_CHUNK (12 kB). A clip can be any
+// length up to VOICE_CLIP_MAX, which lets one clip hold a full detailed
+// sentence.
+static const size_t VOICE_CHUNK = 12000;
+static const size_t VOICE_HALF = VOICE_CHUNK / 2;
+static const uint8_t VOICE_CH = 1;                     // speaker virtual channel for voice
+static volatile bool voiceBufBusy[2] = {false, false};  // half still in the speaker queue
+static void voiceBufRelease(void *args, const void *data, uint8_t channel);
+static bool voiceInited = false;
+static const uint32_t VOICE_CLIP_MAX = 200000;
+static uint32_t voiceContLeft = 0;     // data bytes of the current clip left to play
+static uint32_t voiceContFileOff = 0;  // file offset where the next chunk starts
+static uint32_t voiceContRate = 0;
+static bool voiceContInPack = true;
+static char voiceContName[24] = "";
+static char voiceContPath[72] = "";
+// Pending clip queue: a prompt plays one clip at a time, through one small
+// buffer, so a long prompt never needs one big heap block. Kind 0 = "for X"
+// tail that is only true while the route is straight; kind 2 = the rest of a
+// prompt that has already started (always finish the sentence).
+static const int VOICE_PEND_MAX = 6;
+static char voicePend[VOICE_PEND_MAX][24];
+static uint8_t voicePendKind[VOICE_PEND_MAX];
+static uint8_t voicePendN = 0;
+static uint32_t voicePendMs = 0;
+static void voicePendClear() { voicePendN = 0; voiceContLeft = 0; }
+static void voicePendPush(const char *name, uint8_t kind) {
+  if (!name || !name[0]) return;
+  if (voicePendN == 0) voicePendMs = millis();
+  if (voicePendN >= VOICE_PEND_MAX) {
+    // Make room: drop the oldest queued clip.
+    memmove(voicePend[0], voicePend[1], sizeof(voicePend[0]) * (VOICE_PEND_MAX - 1));
+    memmove(voicePendKind, voicePendKind + 1, VOICE_PEND_MAX - 1);
+    voicePendN = VOICE_PEND_MAX - 1;
+  }
+  snprintf(voicePend[voicePendN], sizeof(voicePend[0]), "%s", name);
+  voicePendKind[voicePendN] = kind;
+  voicePendN++;
+}
 static int voiceLastKind = -1, voiceLastBucket = -1, voiceLastTurn = -1;
 static int voiceStage = 0;  // prompts said for the current turn: 0 none, 1 intro, 2 advance, 3 at the turn, 4 close prompt
 static int voiceAnnouncedTurn = -1;  // next turn already named in a "then ..." prompt
@@ -135,12 +174,12 @@ static uint32_t navBeepDoneMs = 0;  // when the turn-passed beep played
 static bool voiceAlmost = false;
 static uint32_t voiceLastMs = 0;
 static bool routeVoiceSuspended = false;  // wait for a valid replan or rejoin after reroute failure
-static char voiceLastSig[96] = "";  // last spoken clip set, to stop repeats
+static char voiceLastSig[128] = "";  // last spoken clip set, to stop repeats
 static uint32_t voiceLastSigMs = 0;
 // Recent prompts: a brief flick to another turn and back must not make the
 // same prompt play twice. Keep the last few (clip set, turn, time).
 static const int VOICE_HIST_N = 6;
-static char voiceHistSig[VOICE_HIST_N][96];
+static char voiceHistSig[VOICE_HIST_N][128];
 static int voiceHistTurn[VOICE_HIST_N];
 static uint32_t voiceHistMs[VOICE_HIST_N];
 static int voiceHistNext = 0;
@@ -349,7 +388,7 @@ static void loadSettings() {
     if (d >= 0 && d <= 1) voiceOn = d != 0;
     if (e >= 0 && e < 3) etaMode = e;
     if (g >= 0 && g <= 1) ukUnits = g != 0;
-    if (h >= 0 && h < 5) volIdx = h;
+    if (h >= 0 && h < VOL_STEPS) volIdx = h;
     if (ti >= 0 && ti <= 1) trailOn = ti != 0;
     (void)hu;  // heading-up was removed; keep reading old 9-field files
     if (!trailOn) { trailCnt = 0; trailHead = 0; }
@@ -393,7 +432,7 @@ static std::vector<uint32_t> routeLegEnds;  // activeRoute index of each stop
 static double replanNextM = 0.0;  // re-plan remaining route when closer (20/10/5 km)
 static uint32_t offRouteHoldMs = 0;  // ignore brief off-route after a new plan
 static int navBeepTurnId = -1;  // last turn node seen, for the turn-done beep
-static const char *routeFailReason = "No road file";
+static const char *routeFailReason = "No roads: use O-NAV Sync";
 static bool pickForWpt = false;
 
 // Road areas from /map/roads/index.txt and country packs under /map/packs.
@@ -482,6 +521,16 @@ static void saveWpts() {
   if (f) { for (const auto &w : waypoints) f.printf("%.7f %.7f %s\n", w.lat, w.lon, w.name); f.close(); }
   File fs = SD.open("/map/saved.txt", FILE_WRITE);
   if (fs) { for (const auto &w : savedLocs) fs.printf("%.7f %.7f %s\n", w.lat, w.lon, w.name); fs.close(); }
+  // Same presets in the format O-NAV Sync reads for its preset place list.
+  // Sync point has its own list entry (Map app point), so leave it out here.
+  File fp = SD.open("/map/presets.txt", FILE_WRITE);
+  if (fp) {
+    for (const auto &w : savedLocs) {
+      if (strcmp(w.name, "Sync point") == 0) continue;
+      fp.printf("P %.6f %.6f 16 %s\n", w.lat, w.lon, w.name);
+    }
+    fp.close();
+  }
 }
 static void loadWpts() {
   if (!sdOk) return;
@@ -557,6 +606,18 @@ static void addRecent(double lat, double lon, const char *name) {
   if (recents.size() > 8) recents.resize(8);
   saveRecents();
 }
+static bool deleteRecentAt(int idx) {
+  if (idx < 0 || idx >= (int)recents.size()) return false;
+  recents.erase(recents.begin() + idx);
+  saveRecents();
+  return true;
+}
+static int findRecent(double lat, double lon, const char *name) {
+  for (int i = 0; i < (int)recents.size(); i++) {
+    if (strcmp(recents[i].name, name) == 0 && fabs(recents[i].lat - lat) < 1e-5 && fabs(recents[i].lon - lon) < 1e-5) return i;
+  }
+  return -1;
+}
 static void saveHome() {
   if (!sdOk) return;
   File f = SD.open("/map/home.txt", FILE_WRITE);
@@ -614,23 +675,26 @@ static bool streetMatch(double rawLat, double rawLon, double &outLat, double &ou
 
 // Add (or update) a named preset in savedLocs. The Go button reaches the
 // presets in order: 3 = first saved preset, 4 = second, and so on.
-static void addSavedPreset(double lat, double lon, const char *name) {
+// Returns the savedLocs index, or -1 when the list is full.
+static int addSavedPreset(double lat, double lon, const char *name) {
   if (!name || !name[0]) name = "Place";
   char nm[32];
   snprintf(nm, sizeof(nm), "%.31s", name);
-  for (auto &s : savedLocs) {
+  for (int i = 0; i < (int)savedLocs.size(); i++) {
+    auto &s = savedLocs[i];
     if (fabs(s.lat - lat) < 1e-5 && fabs(s.lon - lon) < 1e-5) {
       strncpy(s.name, nm, 31); s.name[31] = 0;
       saveWpts();
-      return;
+      return i;
     }
   }
-  if (savedLocs.size() >= 24) { showToast("Preset list full"); return; }
+  if (savedLocs.size() >= 24) { showToast("Preset list full"); return -1; }
   Waypoint w = {lat, lon, ""};
   strncpy(w.name, nm, 31); w.name[31] = 0;
   savedLocs.push_back(w);
   savedSel = (int)savedLocs.size() - 1;
   saveWpts();
+  return (int)savedLocs.size() - 1;
 }
 
 static void addTrail() {
@@ -889,9 +953,19 @@ static inline float edgeCostM(uint16_t flags, uint16_t distM, int mode) {
     if (cls == 3) return c * 1.15f;
     return c;
   }
-  // Walk and cycle both prefer streets and pavements over park paths and
-  // pedestrian walkways. Same penalty, so both modes pick the same route.
-  if (mode == 1 || mode == 0) {
+  // Walk: use footways/paths (class 5) and pedestrian streets (class 4) first.
+  // A road edge is much more expensive, so the walker stays on the pavement
+  // beside a road when one is mapped, and uses the road only when no footway
+  // exists. Cycle keeps the old small path penalty.
+  if (mode == 0) {
+    if (cls == 5) return c;
+    if (cls == 4) return c * 1.05f;
+    if (cls == 2) return c * 2.0f;
+    if (cls == 3) return c * 1.7f;
+    return c;
+  }
+  // Cycle: prefer streets over park paths and pedestrian walkways.
+  if (mode == 1) {
     if (cls == 5) return c * 1.10f;
     if (cls == 4) return c * 1.30f;
     return c;
@@ -1199,7 +1273,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
   // not a full maxLoc block.
   int nLoc = locCnt;
   if (nLoc < 2) {
-    routeFailReason = "0 roads in box";
+    routeFailReason = "No roads here: use O-NAV Sync";
     free(locNodes); free(locG); free(locHeap); free(locHeapPos);
     return false;
   }
@@ -1396,8 +1470,8 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                             (canBA && goalFromB && dsA >= dgA);
       }
     }
-    if (sA < 0 || best1 > snapMax) routeFailReason = "Start >2.5km road";
-    else if (gA < 0) routeFailReason = "End not in box";
+    if (sA < 0 || best1 > snapMax) routeFailReason = "No road at start: use Sync";
+    else if (gA < 0) routeFailReason = "No road to end: use Sync";
     else if (sameSnapSegment && directSameSegment) {
       // Both points snapped onto the exact same street segment!
       out.push_back({(float)sLat, (float)sLon, 0});
@@ -1418,13 +1492,19 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       // Bit 8 marks a split: another way leaves this node in a forward
       // direction. A merge/join has no such way, so it must not say "keep
       // left/right at the fork" when the route just follows the joined path.
-      auto nodeXing = [&](int li, int prevN, int nextN) -> uint8_t {
+      // Bit 16 marks an island node: the only forward way off the route is a
+      // short loop that joins the route again (a splitter island or a lane
+      // split). It is not a fork, so the voice must not prompt there, and the
+      // angle window can look across it to the real road geometry.
+      // ahead[] holds the next route nodes (ahead[0] is the next one), so the
+      // loop test can stop when the other way reaches the route again.
+      auto nodeXing = [&](int li, int prevN, int nextN, const int *ahead, int aheadN) -> uint8_t {
         if (locNodes[li].edgeCnt <= 2) return 0;
         int road = 0;
         bool hasMain = false;
         uint16_t ecnt = locNodes[li].edgeCnt, done = 0;
         RoadEdge xeb[16];
-        bool split = false;
+        bool split = false, island = false;
         double inx = 0.0, iny = 0.0, inl = 0.0;
         if (prevN >= 0) {
           inx = (locNodes[li].lon - locNodes[prevN].lon) * cosMid;
@@ -1455,7 +1535,50 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                   double cosRoute = (al > 1e-9) ? (inx * ax + iny * ay) / (inl * al) : 1.0;
                   double cNext = inx * ay - iny * ax;
                   double cOther = inx * oy - iny * ox;
-                  if (cNext * cOther <= 0.0 || cosRoute < 0.985) split = true;
+                  if (cNext * cOther <= 0.0 || cosRoute < 0.985) {
+                    // A wrong-way one-way edge is the oncoming carriageway of
+                    // a split road, not a choice for a walker. Ignore it. The
+                    // same goes for an edge this mode cannot travel.
+                    if (!(fl & 0x100) && edgeAllowed(fl, etaMode)) {
+                      // Short-loop test: follow the other way up to 60 m. If it
+                      // reaches a route node ahead, it is an island (splitter
+                      // island, lane split, small loop), not a real fork.
+                      bool hit = false;
+                      int d0 = xeb[k].distM;
+                      for (int a = 0; a < aheadN && !hit; a++)
+                        if (nn == ahead[a]) hit = true;
+                      if (!hit && d0 <= 60) {
+                        uint16_t qn[24]; uint16_t qd[24];
+                        int qh = 0, qt = 0;
+                        qn[qt] = (uint16_t)nn; qd[qt] = (uint16_t)d0; qt++;
+                        while (qh < qt && !hit) {
+                          int u = qn[qh], du = qd[qh]; qh++;
+                          RoadEdge ueb[16];
+                          uint16_t ucnt = locNodes[u].edgeCnt, udone = 0;
+                          while (udone < ucnt && !hit) {
+                            uint16_t ue = loadChunk(u, udone, ueb);
+                            if (!ue) break;
+                            udone += ue;
+                            for (uint16_t m = 0; m < ue; m++) {
+                              if (ueb[m].pad & 0x100) continue;
+                              if (!edgeAllowed(ueb[m].pad, etaMode)) continue;
+                              int v = findLocal(ueb[m].to);
+                              if (v < 0 || v == li) continue;
+                              int nd = du + ueb[m].distM;
+                              if (nd > 60) continue;
+                              bool seen = false;
+                              for (int q = 0; q < qt; q++) if (qn[q] == v) { seen = true; break; }
+                              if (seen) continue;
+                              for (int a = 0; a < aheadN; a++) if (v == ahead[a]) hit = true;
+                              if (hit) break;
+                              if (qt < 24) { qn[qt] = (uint16_t)v; qd[qt] = (uint16_t)nd; qt++; }
+                            }
+                          }
+                        }
+                      }
+                      if (hit) island = true; else split = true;
+                    }
+                  }
                 }
               }
             }
@@ -1475,6 +1598,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         // main road by checking the route's incoming and outgoing classes.
         if (etaMode <= 1 && hasMain && ecnt >= 3) v |= 4;
         if (split) v |= 8;
+        else if (island) v |= 0x10;
         return v;
       };
       // Long coarse-tier Drive legs may still try a forward-only search first.
@@ -1567,7 +1691,9 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
             uint8_t c = g_cls[g_pathBuf[i]];
             int prevN = (i + 1 < pCnt) ? (int)g_pathBuf[i + 1] : -1;
             int nextN = (i > 0) ? (int)g_pathBuf[i - 1] : -1;
-            out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon, nodeXing(g_pathBuf[i], prevN, nextN), c});
+            int ahead[10]; int an = 0;
+            for (int q = i - 1; q >= 0 && an < 10; q--) ahead[an++] = (int)g_pathBuf[q];
+            out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon, nodeXing(g_pathBuf[i], prevN, nextN, ahead, an), c});
           }
           uint8_t lastCls = pCnt > 0 ? g_cls[g_pathBuf[0]] : 0;
           out.push_back({(float)gLat, (float)gLon, 0, lastCls});
@@ -1700,11 +1826,11 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         posArr[s][v] = -1;
         hPushNew(s, v);
       };
-      // Pavement and road centerlines often run side by side in OSM. Charge
-      // a small cost when walking changes between them, so the route stays on
-      // one line through a straight section instead of creating a false turn.
+      // Keep a small continuity preference for parallel road and footpath
+      // lines. The former 15 m penalty could outweigh a short direct route;
+      // 4 m only breaks close ties without inviting large loops.
       auto classSwitchM = [&](int inCls, int outCls) -> float {
-        return (etaMode == 0 && ((inCls == 5) != (outCls == 5))) ? 15.0f : 0.0f;
+        return (etaMode == 0 && ((inCls == 5) != (outCls == 5))) ? 4.0f : 0.0f;
       };
       // Pass 1 starts the forward side from every node within 150 m (detailed
       // streets), but seeds the backward side from the same goal nodes as
@@ -1879,8 +2005,12 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           // continues on the backward half. Without that next node its own
           // onward edge looked like another way ahead and set the "fork" bit.
           int nextN = (i > 0) ? (int)g_pathBuf[i - 1] : (int)locParentB[meetNode];
+          int ahead[10]; int an = 0;
+          for (int q = i - 1; q >= 0 && an < 10; q--) ahead[an++] = (int)g_pathBuf[q];
+          int bq = (int)locParentB[meetNode];
+          while (bq >= 0 && an < 10) { ahead[an++] = bq; bq = (int)locParentB[bq]; }
           out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon,
-                         nodeXing(g_pathBuf[i], prevN, nextN), g_cls[g_pathBuf[i]]});
+                         nodeXing(g_pathBuf[i], prevN, nextN, ahead, an), g_cls[g_pathBuf[i]]});
         }
         int lastB = meetNode;
         cur = locParentB[meetNode];
@@ -1888,7 +2018,9 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         while (cur >= 0 && bCnt < 2048) {
           uint8_t bc = g_cls[nLoc + cur];
           int nextB = locParentB[cur];
-          out.push_back({locNodes[cur].lat, locNodes[cur].lon, nodeXing(cur, lastB, nextB), bc});
+          int ahead[10]; int an = 0;
+          for (int bq = nextB; bq >= 0 && an < 10; bq = (int)locParentB[bq]) ahead[an++] = bq;
+          out.push_back({locNodes[cur].lat, locNodes[cur].lon, nodeXing(cur, lastB, nextB, ahead, an), bc});
           lastB = cur; cur = nextB; bCnt++;
         }
         // Add the snapped goal point only when the goal segment was reached.
@@ -1914,7 +2046,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         for (size_t oi = 1; oi < out.size(); oi++) outM += geo::distM(out[oi - 1].lat, out[oi - 1].lon, out[oi].lat, out[oi].lon);
       } else {
         ok = false;
-        routeFailReason = "No connected road";
+        routeFailReason = "No road route: use O-NAV Sync";
       }
     }
   }
@@ -2215,7 +2347,8 @@ static bool stitchHiEnds(std::vector<RoutePt> &sp, double &sm, double lat1, doub
       hp.clear();
       double hm = 0;
       if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 6000.0, lat1, lon1, sp[p1].lat, sp[p1].lon, hp, hm) && hp.size() >= 2 &&
-          geo::distM(hp.back().lat, hp.back().lon, sp[p1].lat, sp[p1].lon) <= 200.0) {
+          geo::distM(hp.front().lat, hp.front().lon, lat1, lon1) <= 60.0 &&
+          geo::distM(hp.back().lat, hp.back().lon, sp[p1].lat, sp[p1].lon) <= 60.0) {
         ns.clear();
         ns.reserve(hp.size() + sp.size() - p1);
         for (const auto &p : hp) ns.push_back(p);
@@ -2240,7 +2373,8 @@ static bool stitchHiEnds(std::vector<RoutePt> &sp, double &sm, double lat1, doub
       hp.clear();
       double hm = 0;
       if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 6000.0, sp[p2].lat, sp[p2].lon, lat2, lon2, hp, hm) && hp.size() >= 2 &&
-          geo::distM(hp.back().lat, hp.back().lon, lat2, lon2) <= 200.0) {
+          geo::distM(hp.front().lat, hp.front().lon, sp[p2].lat, sp[p2].lon) <= 60.0 &&
+          geo::distM(hp.back().lat, hp.back().lon, lat2, lon2) <= 60.0) {
         ns.clear();
         ns.reserve(p2 + 1 + hp.size());
         for (size_t i = 0; i <= p2; i++) ns.push_back(sp[i]);
@@ -2337,7 +2471,7 @@ static bool tryRouteFile(const char *p1, const char *p2, const char *p3, double 
   if (!sdOk) { routeFailReason = "No SD"; return false; }
   const char *tier = strstr(p1, "_hi.bin") ? "hi" : (strstr(p1, "_lo.bin") ? "lo" : (strstr(p1, "_xl.bin") ? "xl" : ""));
   const char *path = resolveRoadPath(p1, p2, p3, tier, lat1, lon1, lat2, lon2);
-  if (!path) { routeFailReason = "No road file"; return false; }
+  if (!path) { routeFailReason = "No roads: use O-NAV Sync"; return false; }
   if (geo::distM(lat1, lon1, lat2, lon2) > maxDistM) { routeFailReason = "Too far for roads"; return false; }
   File f = SD.open(path, FILE_READ);
   if (!f) { routeFailReason = "Cannot open road file"; return false; }
@@ -2459,12 +2593,16 @@ static bool routeChunkedXl(double lat1, double lon1, double lat2, double lon2, s
 }
 
 static void releaseVoiceBuf() {
-  if (voiceBuf && !M5Cardputer.Speaker.isPlaying()) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
+  if (voiceBuf && !M5Cardputer.Speaker.isPlaying() &&
+      !voiceContLeft && !voiceBufBusy[0] && !voiceBufBusy[1]) {
+    free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0;
+  }
 }
 
 static void calcRoute() {
   releaseVoiceBuf();  // give the heap to routing, not to a finished voice clip
-  routeFailReason = "No connected road";
+  voicePendClear();   // a new route must not finish an old prompt
+  routeFailReason = "No road route: use O-NAV Sync";
   // Turn IDs are local to a route. Clear history before planning so a new
   // route that reuses a node ID still gets its opening prompt.
   for (int h = 0; h < VOICE_HIST_N; h++) voiceHistSig[h][0] = 0;
@@ -2543,12 +2681,30 @@ static void calcRoute() {
       okLeg = routeChunkedXl(cLat, cLon, w.lat, w.lon, sp, sm);
       if (okLeg) stitchHiEnds(sp, sm, cLat, cLon, w.lat, w.lon);
     }
+    bool addedApproach = false;
     if (okLeg) {
       if (despikeRoute(sp)) sm = routeLenM(sp);
+      // Walk: finish the last metres to the waypoint as a short direct
+      // approach line, so guidance ends at the destination pin and not at the
+      // nearest road point. Keep it short (30 m) so the line never crosses a
+      // building. Farther pins are reached by the pin-distance guidance in
+      // computeNav.
+      // Keep the straight line short: a long line (up to 250 m) could cut
+      // across buildings and look like a route through walls. Farther off-road
+      // pins are still reached by the direct pin-distance guidance in
+      // computeNav, without adding a line to the route.
+      if (etaMode == 0 && !sp.empty()) {
+        double approachM = geo::distM(sp.back().lat, sp.back().lon, w.lat, w.lon);
+        if (approachM > 2.0 && approachM <= 30.0) {
+          sp.push_back({(float)w.lat, (float)w.lon, 0, 0});
+          sm += approachM;
+          addedApproach = true;
+        }
+      }
       for (const auto &p : sp) activeRoute.push_back(p);
       activeRouteKm += sm / 1000.0;
-      // End the leg on the road, not on the raw waypoint: a stop in a park
-      // or a field would add a long spike off the road.
+      // Continue the next leg from the final point we actually routed to:
+      // normally the road snap, or the short walking approach above.
       if (!sp.empty()) { cLat = sp.back().lat; cLon = sp.back().lon; }
     } else {
       allSt = false;
@@ -2556,12 +2712,15 @@ static void calcRoute() {
       activeRoute.push_back({(float)w.lat, (float)w.lon, 0});
       cLat = w.lat; cLon = w.lon;
     }
-    // Which side of the final road is the stop on? Use the last road segment.
+    // Which side of the final road is the stop on? Use the last road segment
+    // (the road point before any final approach connector).
     destSide = 0;
-    if (okLeg && sp.size() >= 2) {
+    int se = (int)sp.size() - 1;
+    if (addedApproach && se > 0) se--;
+    if (okLeg && se >= 1) {
       double cosG = cos(geo::d2r(w.lat));
-      double ax = (sp.back().lon - sp[sp.size() - 2].lon) * cosG, ay = sp.back().lat - sp[sp.size() - 2].lat;
-      double bx = (w.lon - sp.back().lon) * cosG, by = w.lat - sp.back().lat;
+      double ax = (sp[se].lon - sp[se - 1].lon) * cosG, ay = sp[se].lat - sp[se - 1].lat;
+      double bx = (w.lon - sp[se].lon) * cosG, by = w.lat - sp[se].lat;
       double al = sqrt(ax * ax + ay * ay), bl = sqrt(bx * bx + by * by);
       if (al * 111320.0 > 1.0 && bl * 111320.0 > 2.0) {
         double sn = (ax * by - ay * bx) / (al * bl);
@@ -2809,10 +2968,24 @@ static void simStep(uint32_t now) {
     else { advance -= (float)left; simSeg++; simSegM = 0; }
   }
   if (simSeg + 1 >= activeRoute.size()) {
-    // At the destination: hold there. Auto-arrival ends guidance and the sim.
     simSeg = activeRoute.size() - 2;
     simSegM = geo::distM(activeRoute[simSeg].lat, activeRoute[simSeg].lon,
                          activeRoute[simSeg + 1].lat, activeRoute[simSeg + 1].lon);
+    // Walk: the route can end at the nearest path, a short way from the pin.
+    // A real walker still goes to the pin, so let the sim do the same.
+    if (etaMode == 0 && pinValid) {
+      double la = motion.lat(), lo = motion.lon();
+      double d = geo::distM(la, lo, pinLat, pinLon);
+      if (d > 0.2 && advance > 0.0f) {
+        float brg = simBearing(la, lo, pinLat, pinLon);
+        double f = (double)advance < d ? (double)advance / d : 1.0;
+        motion.simSet(la + (pinLat - la) * f, lo + (pinLon - lo) * f, etaSpeedKmh(), brg);
+        vLat = motion.lat(); vLon = motion.lon();
+        dirty = true; barsDirty = true; simLastMs = now;
+        return;
+      }
+    }
+    // At the destination: hold there. Auto-arrival ends guidance and the sim.
   }
   simPose();
 }
@@ -3452,10 +3625,26 @@ static void drawMapView() {
 
   if (!mapRenderer.drewAny) {
     view.setFont(&fonts::Font0);
-    view.fillRect(20, MAP_H / 2 - 18, SCR_W - 40, 30, 0x0000);
-    view.setTextColor(C_BAD);
-    view.setCursor(26, MAP_H / 2 - 15);
-    view.print(sdOk ? "No map data. Del: home menu" : "SD card not found. Reinsert it");
+    view.fillRect(12, MAP_H / 2 - 20, SCR_W - 24, 38, 0x0000);
+    if (sdOk) {
+      const char *l1 = "No map tiles here";
+      const char *l2 = "Use O-NAV Sync to download";
+      view.setTextColor(C_BAD);
+      view.setCursor((SCR_W - view.textWidth(l1)) / 2, MAP_H / 2 - 14);
+      view.print(l1);
+      view.setTextColor(H_ACCENT);
+      view.setCursor((SCR_W - view.textWidth(l2)) / 2, MAP_H / 2);
+      view.print(l2);
+    } else {
+      const char *l1 = "SD card not found";
+      const char *l2 = "Reinsert the card";
+      view.setTextColor(C_BAD);
+      view.setCursor((SCR_W - view.textWidth(l1)) / 2, MAP_H / 2 - 14);
+      view.print(l1);
+      view.setTextColor(H_DIM);
+      view.setCursor((SCR_W - view.textWidth(l2)) / 2, MAP_H / 2);
+      view.print(l2);
+    }
   }
 
 
@@ -3918,6 +4107,31 @@ static void runSearch() {
   sSearched = true;
 }
 
+// Show the destinations already used by the user on the blank S search page.
+// Keep this list independent of the place database so it remains available
+// even when map search data has not been installed.
+static void openRecentPlaces() {
+  sQuery[0] = 0;
+  sNearby = false;
+  sRecentPlaces = true;
+  sPending = false;
+  sSearched = true;
+  sSel = 0;
+  sTop = 0;
+  sCount = (int)recents.size();
+  if (sCount > 20) sCount = 20;
+  for (int i = 0; i < sCount; i++) {
+    PlaceRec &p = sRes[i];
+    memset(&p, 0, sizeof(p));
+    p.lat = recents[i].lat;
+    p.lon = recents[i].lon;
+    p.zoom = 16;
+    snprintf(p.en, sizeof(p.en), "%s", recents[i].name);
+    snprintf(p.det, sizeof(p.det), "Recent place");
+    p.distKm = -1;
+  }
+}
+
 static void drawSearchView() {
   view.fillSprite(H_BG);
   // Title line: what we search for and how many results.
@@ -3925,7 +4139,8 @@ static void drawSearchView() {
   view.setTextColor(H_TEXT);
   view.setCursor(10, 1);
   char hin[52], head[52];
-  if (sNearby && !sQuery[0]) snprintf(hin, sizeof(hin), "Near you");
+  if (sRecentPlaces && !sQuery[0]) snprintf(hin, sizeof(hin), "Recent places");
+  else if (sNearby && !sQuery[0]) snprintf(hin, sizeof(hin), "Near you");
   else if (sQuery[0]) snprintf(hin, sizeof(hin), "%s%s", searchRoute ? "Go: " : "Find: ", sQuery);
   else snprintf(hin, sizeof(hin), searchRoute ? "Where to?" : "Find a place");
   bool blink = !sNearby && sQuery[0] && !sPending && ((millis() / 500) & 1);
@@ -3933,7 +4148,7 @@ static void drawSearchView() {
   fitText(view, hin, SCR_W - 54, head, sizeof(head));
   view.print(head);
   view.setFont(&fonts::Font0);
-  if (sSearched && (sQuery[0] || sNearby)) {
+  if (sSearched && (sQuery[0] || sNearby || sRecentPlaces)) {
     char c[12];
     sprintf(c, "%d", sCount);
     view.setTextColor(sCount ? H_MINT : H_WARN);
@@ -3941,15 +4156,15 @@ static void drawSearchView() {
     view.print(c);
   }
   view.fillRect(10, 17, SCR_W - 20, 1, H_LINE);
-  if (!placesOk) {
+  if (!placesOk && !sRecentPlaces) {
     view.setTextColor(H_WARN);
-    view.setCursor(8, 24); view.print("No place database on SD");
+    view.setCursor(8, 24); view.print("No places on the SD card");
     view.setTextColor(H_DIM);
-    view.setCursor(8, 40); view.print("Build it: tools/build_places.py");
-    view.setCursor(8, 54); view.print("Put places.dat/.idx in /map/");
+    view.setCursor(8, 40); view.print("Use O-NAV Sync to download");
+    view.setCursor(8, 54); view.print("places for your area");
     return;
   }
-  if (!sQuery[0] && !sNearby) {
+  if (!sQuery[0] && !sNearby && !sRecentPlaces) {
     view.setTextColor(H_TEXT);
     view.setCursor(8, 24); view.print("Type a place or airport code");
     view.setTextColor(H_DIM);
@@ -3969,9 +4184,9 @@ static void drawSearchView() {
   if (!sCount) {
     bool geo = SD.exists("/map/places.geo");
     view.setTextColor(H_WARN);
-    view.setCursor(8, 26); view.print(sNearby ? (geo ? "No places nearby" : "No places.geo file") : "Nothing found");
+    view.setCursor(8, 26); view.print(sRecentPlaces ? "No recent places yet" : (sNearby ? (geo ? "No places nearby" : "No places.geo file") : "Nothing found"));
     view.setTextColor(H_DIM);
-    view.setCursor(8, 42); view.print(sNearby ? (geo ? "Try a wider map view" : "Copy places.geo to SD /map/") : "Try fewer letters");
+    view.setCursor(8, 42); view.print(sRecentPlaces ? "Places you choose will show here" : (sNearby ? (geo ? "Try a wider map view" : "Copy places.geo to SD /map/") : "Try fewer letters"));
     return;
   }
   const int ROWS = 5, RH = 15, Y0 = 19;
@@ -3992,7 +4207,7 @@ static void drawSearchView() {
     char d[24] = "", line[96];
     fmtDist(p.distKm, d);
     // Near me: the name gets the full row; distance and type go below.
-    if (sNearby) d[0] = 0;
+    if (sNearby || sRecentPlaces) d[0] = 0;
     else if (d[0] && hp) { strcat(d, " "); strcat(d, dirName(la, lo, p.lat, p.lon)); }
     int dw = view.textWidth(d);
     fitText(view, nameOf(p), SCR_W - dw - 28, line, sizeof(line));
@@ -4014,7 +4229,8 @@ static void drawSearchView() {
     const PlaceRec &sp = sRes[sSel];
     const char *det = detailOf(sp);
     char dt[160], dl[160], dd[24];
-    if (sNearby && hp && sp.distKm >= 0) {
+    if (sRecentPlaces) snprintf(dt, sizeof(dt), "%s", "Recent place");
+    else if (sNearby && hp && sp.distKm >= 0) {
       fmtDist(sp.distKm, dd);
       snprintf(dt, sizeof(dt), "%s  -  %s %s", det[0] ? det : "Place", dd, dirName(la, lo, sp.lat, sp.lon));
     } else snprintf(dt, sizeof(dt), "%s", det[0] ? det : "Place");
@@ -4197,18 +4413,19 @@ static void drawHelpView() {
   view.fillSprite(H_BG);
   drawHeader("Help");
   view.setFont(&fonts::Font0);
-  static const char *keys[] = {"=  -", "; . , /", "F", "Enter", "Space", "R", "V  E  U", "1 2 3", "4 5 6", "G  J  K", "I"};
+  view.fillSmoothRoundRect(6, 16, SCR_W - 12, 91, 10, H_PANEL);
+  static const char *keys[] = {"=  -", "; . , /", "F", "Enter", "Space", "S", "R V E U", "1 2 3", "4 5 6", "J  K", "H  I"};
   static const char *what[] = {"zoom in / out", "pan the map", "where I am", "place menu / go", "route to map centre",
-                               "guide on / off", "voice / mode / units", "Explore / Near me / Go to",
-                               "Saved / Settings / Info", "home route / set home, work",
-                               "route sim on / off"};
+                               "search places", "guide, voice, mode, units", "Explore / Near me / Go to",
+                               "Saved / Settings / Info", "set home / set work",
+                               "help / route sim"};
   int y = 20;
   for (int i = 0; i < 11; i++) {
-    view.setTextColor(H_SUBTLE);
-    view.setCursor(10, y);
+    view.setTextColor(H_ACCENT);
+    view.setCursor(14, y);
     view.print(keys[i]);
     view.setTextColor(H_TEXT);
-    view.setCursor(78, y);
+    view.setCursor(66, y);
     view.print(what[i]);
     y += 8;
   }
@@ -4253,8 +4470,10 @@ struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int next
 static double turnNowM() {
   double sp = motion.live() ? (double)motion.speedKmh() / 3.6 : 0.0;
   if (sp < 0.5) return etaMode == 0 ? 12.0 : (etaMode == 1 ? 14.0 : 22.0);
-  double lo = etaMode == 0 ? 5.0 : (etaMode == 1 ? 8.0 : 14.0);
-  double hi = etaMode == 0 ? 10.0 : (etaMode == 1 ? 20.0 : 30.0);
+  // Walk: 8 m gives about five seconds of lead, so a 1 Hz GPS update (with
+  // its jitter) still hears "Now, turn left" before the corner is passed.
+  double lo = etaMode == 0 ? 8.0 : (etaMode == 1 ? 8.0 : 14.0);
+  double hi = etaMode == 0 ? 12.0 : (etaMode == 1 ? 20.0 : 30.0);
   double m = sp * 2.2;
   if (m < lo) m = lo; else if (m > hi) m = hi;
   return m;
@@ -4388,7 +4607,7 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
         rem = 0;
       } else {
         aLat = activeRoute[k - 1].lat; aLon = activeRoute[k - 1].lon; rem -= d;
-        if (activeRoute[k - 1].xing) rem = 0;
+        if ((activeRoute[k - 1].xing & 0x0F) && !(activeRoute[k - 1].xing & 0x10)) rem = 0;
       }
     }
     double bLat = activeRoute[j2].lat, bLon = activeRoute[j2].lon;
@@ -4402,7 +4621,7 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
         rem = 0;
       } else {
         bLat = activeRoute[k + 1].lat; bLon = activeRoute[k + 1].lon; rem -= d;
-        if (activeRoute[k + 1].xing) rem = 0;
+        if ((activeRoute[k + 1].xing & 0x0F) && !(activeRoute[k + 1].xing & 0x10)) rem = 0;
       }
     }
     double b1 = navBearing(aLat, aLon, activeRoute[j].lat, activeRoute[j].lon);
@@ -4414,10 +4633,15 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     // Away from a junction, only a road-type change is a maneuver, and only
     // when the bearing changes by more than 35 degrees. This stops prompts on
     // degree-2 curves along a continuous footpath.
-    if (activeRoute[j].xing == 0) {
-      if (inCls == outCls) return NAV_NONE;
+    if ((activeRoute[j].xing & 0x0F) == 0) {
+      if (inCls == 0 || outCls == 0 || inCls == outCls) return NAV_NONE;
       if (a <= 35.0) return NAV_NONE;
     }
+    // Walk or Cycle along one footpath: a bend or zigzag of the path is not a
+    // junction decision, even at a node where another path joins from the
+    // side or behind. Only a real split (another way continues ahead) is a
+    // fork worth a prompt; otherwise the path just bends, so keep quiet.
+    if (etaMode <= 1 && inCls == 5 && outCls == 5 && !split) return NAV_NONE;
     // Keep/bear hints only for shallow forks (under 45 deg, 50 on a path).
     // A normal corner is a turn, and a tight one (120 deg or more) is sharp.
     // A path fork of only a few degrees (the path just carries on) is quiet.
@@ -4508,15 +4732,23 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     if (j > bestI + 1) s += geo::distM(activeRoute[j - 1].lat, activeRoute[j - 1].lon, activeRoute[j].lat, activeRoute[j].lon);
     if (s < sCur + 0.5) continue;
     uint8_t xj = activeRoute[j].xing;
+    // An island node (bit 16) is a shape point on the route, not a choice:
+    // skip it unless the road class changes here. Its angle is measured with
+    // the next real junction, across the island.
+    if (xj & 0x10) {
+      uint8_t iCls = activeRoute[j].cls;
+      uint8_t oCls = (j + 1 < n) ? activeRoute[j + 1].cls : 0;
+      if (!(iCls && oCls && iCls != oCls)) continue;
+    }
     // The tail of a junction cluster already behind us (two junction nodes a
     // few metres apart at one corner) must not give a second turn.
-    if (xj) {
+    if (xj & 0x0F) {
       int q0 = j;
-      while (q0 > 0 && activeRoute[q0 - 1].xing &&
+      while (q0 > 0 && (activeRoute[q0 - 1].xing & 0x0F) && !(activeRoute[q0 - 1].xing & 0x10) &&
              geo::distM(activeRoute[q0 - 1].lat, activeRoute[q0 - 1].lon, activeRoute[q0].lat, activeRoute[q0].lon) <= 30.0)
         q0--;
       int eEnd = j;
-      while (eEnd + 1 < n - 1 && activeRoute[eEnd + 1].xing &&
+      while (eEnd + 1 < n - 1 && (activeRoute[eEnd + 1].xing & 0x0F) && !(activeRoute[eEnd + 1].xing & 0x10) &&
              geo::distM(activeRoute[eEnd].lat, activeRoute[eEnd].lon, activeRoute[eEnd + 1].lat, activeRoute[eEnd + 1].lon) <= 30.0)
         eEnd++;
       double d0 = 0.0;
@@ -4555,12 +4787,14 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     }
     uint8_t inClsJ = activeRoute[j].cls;
     uint8_t outClsJ = (j + 1 < n) ? activeRoute[j + 1].cls : 0;
-    bool classChgJ = inClsJ != outClsJ;
+    // A class of 0 is "unknown" (route ends, start point, final approach
+    // connector): it is not a road-type change and gives no turn prompt.
+    bool classChgJ = inClsJ && outClsJ && inClsJ != outClsJ;
     // Only real junctions (degree >= 3) or a road-type change can be a turn.
-    if (!xj && !classChgJ) continue;
+    if (!(xj & 0x0F) && !classChgJ) continue;
     int j2 = j;
-    if (xj) {
-      while (j2 + 1 < n - 1 && activeRoute[j2 + 1].xing &&
+    if (xj & 0x0F) {
+      while (j2 + 1 < n - 1 && (activeRoute[j2 + 1].xing & 0x0F) && !(activeRoute[j2 + 1].xing & 0x10) &&
              geo::distM(activeRoute[j2].lat, activeRoute[j2].lon, activeRoute[j2 + 1].lat, activeRoute[j2 + 1].lon) <= 30.0)
         j2++;
     }
@@ -4799,7 +5033,22 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     j = jEnd;
   }
   if (res.kind != NAV_NONE) return res;
-  res.kind = res.remainM < 12.0 ? NAV_ARRIVE : NAV_STRAIGHT;
+  // Walk: "Arrived" means the destination itself, not the end of the snapped
+  // road line. When an off-road stop (a square, park, or a path with no link
+  // to the road graph) leaves a gap, keep guiding by the direct distance to
+  // the destination pin instead of claiming arrival there. Cycle and Drive
+  // end on the nearest road to the stop: a car cannot reach a square or park
+  // pin, so there the road end is the arrival point.
+  if (res.remainM < 6.0 && etaMode == 0 && pinValid && haveCur) {
+    double pinD = geo::distM(curLat, curLon, pinLat, pinLon);
+    if (pinD > 20.0) {
+      res.kind = NAV_STRAIGHT;
+      res.remainM = pinD;
+      res.turnM = pinD;
+      return res;
+    }
+  }
+  res.kind = res.remainM < 6.0 ? NAV_ARRIVE : NAV_STRAIGHT;
   res.turnM = res.remainM;
   return res;
 }
@@ -5014,171 +5263,262 @@ static const char *voiceDirName() { if (!voiceScanned) voiceScan(); return voice
 // f1/f2 are a complete shorter phrase to use if the full prompt will not fit
 // in free RAM. The old code dropped the last clip instead, which cut sentences
 // off after words like "then" or "for".
-// True when two clips fit in one voice buffer now, or in the buffer kept from
-// the last prompt. If not, the caller plays the first clip and queues the
-// second, so a tight heap never drops the distance ("for 200 yards").
-static bool voiceClipsFit(const char *a, const char *b, const char *c = nullptr, const char *d = nullptr) {
-  const char *nm[4] = {a, b, c, d};
-  size_t need = 0;
-  int n = 0;
-  for (int i = 0; i < 4; i++) {
-    if (!nm[i]) continue;
-    const VoicePackEnt *pe = voicePackFind(nm[i]);
-    if (!pe) return false;
-    need += (size_t)pe->len;
-    n++;
+// Pick where a chunk ends when more audio follows. It looks for a short
+// quiet run (a gap between words) in the last 60 ms of the chunk and splits
+// in the middle of it, so the pause between chunks sounds natural. When no
+// quiet point is near, the chunk ends at its full length.
+static size_t voiceQuietSplit(const uint8_t *b, size_t n) {
+  const size_t Q = 96, SPAN = 720;  // 8 ms quiet run (at 12 kHz), last 60 ms
+  if (n <= Q + SPAN) return n;
+  for (size_t off = 0; off <= SPAN; off++) {
+    size_t end = n - off;
+    bool ok = true;
+    for (size_t i = end - Q; i < end; i++) {
+      int v = (int)b[i] - 128;
+      if (v < -4 || v > 4) { ok = false; break; }
+    }
+    if (ok) return end - Q / 2;
   }
-  if (n == 0 || need > 66000) return false;
-  need += (size_t)(n - 1) * (size_t)(12000 / 7);
-  if (need > 66000) return false;
-  if (voiceBuf && voiceBufCap >= need) return true;
-  size_t avail = ESP.getFreeHeap() + (voiceBuf ? voiceBufCap : 0);
-  return avail >= need + 8000;
+  return n;
 }
-static bool voicePairFits(const char *a, const char *b) { return voiceClipsFit(a, b, nullptr); }
-static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr,
-                      const char *f1 = nullptr, const char *f2 = nullptr) {
-  voiceErr[0] = 0;
-  if (!voiceOn || !sdOk) return false;
-  if (M5Cardputer.Speaker.isPlaying()) return false;
-  // Keep the buffer between prompts and reuse it when it is big enough.
-  // It is freed before routing (releaseVoiceBuf / playRerouteVoice), so the
-  // router still gets that memory, but prompts no longer fragment the heap.
-  const char *names[4] = {c1, c2, c3, c4};
-  // Up to 4 clips. Pack clips use one open file for the whole prompt.
-  bool fromPack[4] = {false, false, false, false};
-  uint32_t pOff[4] = {0, 0, 0, 0};
-  size_t pLen[4] = {0, 0, 0, 0};
-  char paths[4][72];
-  size_t offs[4] = {0, 0, 0, 0};
-  size_t lens[4] = {0, 0, 0, 0};
-  int used = 0, err = 0, errIdx = -1;
-  uint32_t rate = 0;
-  size_t total = 0;
-  // 66 KB covers worst-case 4-clip prompts ("In 150 m, U-turn, then...").
-  const size_t MAX_CLIP = 30000, MAX_TOTAL = 66000;
-  File packF;
-  auto closePack = [&]() { if (packF) packF.close(); };
-  for (int i = 0; i < 4; i++) {
-    if (!names[i]) break;
-    const VoicePackEnt *pe = voicePackFind(names[i]);
-    File f;
-    size_t sz = 0;
-    char lp[72] = "";
-    if (pe) {
-      if (!packF) packF = SD.open(voicePackFile, FILE_READ);
-      if (!packF || !packF.seek(pe->off)) { if (!err) { err = 2; errIdx = i; } continue; }
-      sz = pe->len;
-    } else {
-      const char *p = voiceFind(names[i]);
-      char direct[72];
-      if (!p) {
-        snprintf(direct, sizeof(direct), "/map/voice/%s.pcm", names[i]);
-        if (SD.exists(direct)) p = direct;
-        else {
-          snprintf(direct, sizeof(direct), "/map/voice/O-NAV-voice/%s.pcm", names[i]);
-          if (SD.exists(direct)) p = direct;
-        }
-      }
-      if (!p) { if (!err) { err = 1; errIdx = i; } continue; }
-      f = SD.open(p, FILE_READ);
-      if (!f) { if (!err) { err = 2; errIdx = i; } continue; }
-      sz = f.size();
-      snprintf(lp, sizeof(lp), "%s", p);
-    }
-    uint32_t r = 8000;
-    size_t off = 0;
-    uint8_t hdr[6];
-    File &rf = pe ? packF : f;
-    int hr = rf.read(hdr, 6);
-    if (hr == 6 && memcmp(hdr, "CMV1", 4) == 0) {
-      r = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8);
-      if (r < 4000 || r > 32000) { f.close(); if (!err) { err = 3; errIdx = i; } continue; }
-      off = 6;
-    }
-    size_t data = sz > off ? sz - off : 0;
-    if (data < 8 || data > MAX_CLIP) { f.close(); if (!err) { err = 3; errIdx = i; } continue; }
-    if (rate == 0) rate = r;
-    else if (rate != r) { f.close(); if (!err) { err = 3; errIdx = i; } continue; }  // mixed formats
-    size_t gap = used > 0 ? (size_t)(rate / 7) : 0;  // about 140 ms between clips
-    if (total + gap + data > MAX_TOTAL) { f.close(); if (!err) { err = 3; errIdx = i; } continue; }
-    if (pe) { fromPack[used] = true; pOff[used] = pe->off; pLen[used] = sz; }
-    paths[used][0] = 0;
-    if (lp[0]) snprintf(paths[used], sizeof(paths[used]), "%s", lp);
-    offs[used] = off;
-    lens[used] = data;
-    total += gap + data;
-    used++;
-    if (!pe) f.close();
+
+// Called by the speaker task when it has finished reading a chunk buffer.
+// The main loop can then fill that half again with the next chunk.
+static void voiceBufRelease(void *args, const void *data, uint8_t channel) {
+  (void)args; (void)channel;
+  if (!voiceBuf) return;
+  if ((const uint8_t *)data == voiceBuf) voiceBufBusy[0] = false;
+  else if ((const uint8_t *)data == voiceBuf + VOICE_HALF) voiceBufBusy[1] = false;
+}
+
+static bool voiceEnsureBuf() {
+  if (!voiceInited) {
+    voiceInited = true;
+    M5Cardputer.Speaker.setBufferReleaseCallback(nullptr, voiceBufRelease);
   }
-  if (used == 0) {
-    closePack();
-    if (err == 1) {
-      if (!voiceHaveClips()) snprintf(voiceErr, sizeof(voiceErr), "No voice.pak in /map");
-      else snprintf(voiceErr, sizeof(voiceErr), "No clip %s (%d found)", names[errIdx], voiceClipCount());
-    } else if (err == 2) snprintf(voiceErr, sizeof(voiceErr), "Open fail %s.pcm", names[errIdx]);
-    else if (err == 3) snprintf(voiceErr, sizeof(voiceErr), "Bad size %s.pcm", names[errIdx]);
-    else snprintf(voiceErr, sizeof(voiceErr), "No clip %s", c1);
-    return false;
-  }
-  size_t gap = (size_t)(rate / 7);
-  uint8_t *buf = nullptr;
-  if (voiceBuf && voiceBufCap >= total) {
-    buf = voiceBuf;
-  } else {
-    if (voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
-    buf = (uint8_t *)malloc(total);
-    if (buf) voiceBufCap = total;
-  }
-  if (!buf && f1 && f2 && f1 != f2) {
-    // Not enough free RAM for the full prompt. Never drop the timing word and
-    // play only the bare action ("Turn right"): speak the timing clip now and
-    // queue the action clip, so the prompt is still "In 100 yards." then
-    // "Turn right.".
-    closePack();
-    if (!voicePlay(f1, nullptr, nullptr, nullptr, nullptr, nullptr)) return false;
-    snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", f2);
-    voiceAfterNextClip[0] = 0;
-    voiceNextKind = 2;  // tied to the turn whose first clip is playing
-    voiceNextMs = millis();
-    return true;
-  }
-  if (!buf) {
-    closePack();
+  if (voiceBuf && voiceBufCap >= VOICE_CHUNK) return true;
+  if (voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
+  voiceBuf = (uint8_t *)malloc(VOICE_CHUNK);
+  if (!voiceBuf) {
     snprintf(voiceErr, sizeof(voiceErr), "Low RAM voice (heap %luK)", (unsigned long)(ESP.getFreeHeap() / 1024));
     return false;
   }
-  size_t len = 0;
-  bool readFail = false;
-  for (int i = 0; i < used; i++) {
-    if (i > 0) { memset(buf + len, 128, gap); len += gap; }
-    int rd = 0;
-    if (fromPack[i]) {
-      if (packF && packF.seek(pOff[i] + offs[i])) rd = packF.read(buf + len, lens[i]);
-    } else {
-      File f = SD.open(paths[i], FILE_READ);
-      if (f && f.seek(offs[i])) rd = f.read(buf + len, lens[i]);
-      if (f) f.close();
-    }
-    if (rd <= 0) { readFail = true; break; }
-    len += (size_t)rd;
+  voiceBufCap = VOICE_CHUNK;
+  voiceBufBusy[0] = voiceBufBusy[1] = false;
+  return true;
+}
+
+// Read one chunk (VOICE_HALF at most) into buf. When more audio follows the
+// chunk is cut at a short quiet run, so the join at the speaker is in a pause
+// between words. Returns the bytes to play (0 on error).
+static int voiceReadChunk(const char *name, bool inPack, const char *loosePath,
+                          uint32_t fileOff, uint32_t left, uint8_t *buf) {
+  size_t want = left < VOICE_HALF ? (size_t)left : VOICE_HALF;
+  int rd = 0;
+  if (inPack) {
+    const VoicePackEnt *pe2 = voicePackFind(name);
+    if (!pe2) { snprintf(voiceErr, sizeof(voiceErr), "No clip %s", name); return 0; }
+    File pf = SD.open(voicePackFile, FILE_READ);
+    if (pf && pf.seek(fileOff)) rd = pf.read(buf, want);
+    if (pf) pf.close();
+  } else {
+    File lf = SD.open(loosePath, FILE_READ);
+    if (lf && lf.seek(fileOff)) rd = lf.read(buf, want);
+    if (lf) lf.close();
   }
-  closePack();
-  if (readFail) {
-    free(buf);
-    if (buf == voiceBuf) { voiceBuf = nullptr; voiceBufCap = 0; }
-    snprintf(voiceErr, sizeof(voiceErr), "Read fail %s.pcm", names[0]);
-    return false;
+  if (rd <= 0) {
+    snprintf(voiceErr, sizeof(voiceErr), "Read fail %s.pcm", name);
+    return 0;
   }
-  if (err == 2) snprintf(voiceErr, sizeof(voiceErr), "Open fail %s.pcm", names[errIdx]);
-  else if (err == 3) snprintf(voiceErr, sizeof(voiceErr), "Bad size %s.pcm", names[errIdx]);
-  voiceBuf = buf;
+  if ((uint32_t)rd < left) {
+    size_t play = voiceQuietSplit(buf, (size_t)rd);
+    if (play > 0) rd = (int)play;
+  }
+  return rd;
+}
+
+// Read the next chunk into one free half buffer and queue it on the voice
+// channel. first=true clears anything old on the channel (start of a clip);
+// later chunks queue behind the previous one, so they play with no gap.
+static bool voiceQueueChunk(int half, const char *name, bool inPack, const char *loosePath,
+                            uint32_t rate, uint32_t &fileOff, uint32_t &left, bool first) {
+  if (!voiceEnsureBuf()) return false;
+  uint8_t *buf = voiceBuf + (size_t)half * VOICE_HALF;
+  int rd = voiceReadChunk(name, inPack, loosePath, fileOff, left, buf);
+  if (rd <= 0) return false;
   M5Cardputer.Speaker.setVolume(VOL_LEVELS[volIdx]);
-  if (!M5Cardputer.Speaker.playRaw(buf, len, rate, false, 1, -1, true)) {
+  voiceBufBusy[half] = true;
+  if (!M5Cardputer.Speaker.playRaw(buf, (size_t)rd, rate, false, 1, VOICE_CH, first)) {
+    voiceBufBusy[half] = false;
     snprintf(voiceErr, sizeof(voiceErr), "Speaker failed (heap %luK)", (unsigned long)(ESP.getFreeHeap() / 1024));
     return false;
   }
+  fileOff += (uint32_t)rd;
+  left -= (uint32_t)rd;
   return true;
+}
+
+// First chunk of a clip: store where the rest lives, then fill the speaker
+// queue (up to two chunks are queued ahead). Later chunks are fed by
+// voiceContTick. The caller waits until the speaker is idle first.
+static bool voicePlayChunk(const char *name, bool inPack, const char *loosePath, uint32_t rate,
+                           uint32_t fileOff, uint32_t left) {
+  if (left == 0) return false;
+  // A release callback for a stopped clip can still arrive late. Clear the
+  // flags now so leftover "busy" state does not block the new clip.
+  voiceBufBusy[0] = false; voiceBufBusy[1] = false;
+  voiceContRate = rate;
+  voiceContInPack = inPack;
+  snprintf(voiceContName, sizeof(voiceContName), "%s", name);
+  snprintf(voiceContPath, sizeof(voiceContPath), "%s", inPack ? "" : loosePath);
+  voiceContFileOff = fileOff;
+  voiceContLeft = left;
+  if (!voiceQueueChunk(0, voiceContName, voiceContInPack, voiceContPath, voiceContRate,
+                       voiceContFileOff, voiceContLeft, true)) {
+    voiceContLeft = 0;
+    return false;
+  }
+  if (voiceContLeft > 0 && !voiceBufBusy[1]) {
+    if (!voiceQueueChunk(1, voiceContName, voiceContInPack, voiceContPath, voiceContRate,
+                         voiceContFileOff, voiceContLeft, false)) {
+      voiceContLeft = 0;  // keep the first chunk playing, drop the rest
+      if (voiceErr[0]) showToast(voiceErr);
+    }
+  }
+  return true;
+}
+
+// Keep the speaker queue full while a long clip is under way. Returns true
+// while more bytes still need to be queued.
+static bool voiceContTick(uint32_t now) {
+  if (!voiceContLeft) return false;
+  if (!voiceOn) { voiceContLeft = 0; return false; }
+  char cn[24], cp[72];
+  snprintf(cn, sizeof(cn), "%s", voiceContName);
+  snprintf(cp, sizeof(cp), "%s", voiceContPath);
+  for (int half = 0; half < 2 && voiceContLeft > 0; half++) {
+    if (voiceBufBusy[half]) continue;
+    if (!voiceQueueChunk(half, cn, voiceContInPack, cp, voiceContRate,
+                         voiceContFileOff, voiceContLeft, false)) {
+      voiceContLeft = 0;
+      if (voiceErr[0]) showToast(voiceErr);
+      return false;
+    }
+    voiceLastMs = now;
+  }
+  return voiceContLeft > 0;
+}
+
+// Play one clip now: find it, read its rate, and start its first chunk. The
+// buffer is one chunk (12 kB at most), kept between prompts and freed before
+// routing. Clips longer than one chunk continue through voiceCont.
+static bool voicePlayOne(const char *name) {
+  voiceErr[0] = 0;
+  if (!voiceOn || !sdOk || !name) return false;
+  if (M5Cardputer.Speaker.isPlaying()) return false;
+  const VoicePackEnt *pe = voicePackFind(name);
+  char loosePath[72] = "";
+  uint32_t fileBase = 0;  // file offset of the clip header
+  size_t sz = 0;
+  if (pe) {
+    sz = pe->len;
+    fileBase = pe->off;
+    File pf = SD.open(voicePackFile, FILE_READ);
+    if (!pf || !pf.seek(pe->off)) {
+      if (pf) pf.close();
+      snprintf(voiceErr, sizeof(voiceErr), "Open fail %s.pcm", name);
+      return false;
+    }
+    pf.close();
+  } else {
+    const char *p = voiceFind(name);
+    char direct[72];
+    if (!p) {
+      snprintf(direct, sizeof(direct), "/map/voice/%s.pcm", name);
+      if (SD.exists(direct)) p = direct;
+      else {
+        snprintf(direct, sizeof(direct), "/map/voice/O-NAV-voice/%s.pcm", name);
+        if (SD.exists(direct)) p = direct;
+      }
+    }
+    if (!p) {
+      if (!voiceHaveClips()) snprintf(voiceErr, sizeof(voiceErr), "No voice.pak in /map");
+      else snprintf(voiceErr, sizeof(voiceErr), "No clip %s (%d found)", name, voiceClipCount());
+      return false;
+    }
+    snprintf(loosePath, sizeof(loosePath), "%s", p);
+    File f = SD.open(loosePath, FILE_READ);
+    if (!f) { snprintf(voiceErr, sizeof(voiceErr), "Open fail %s.pcm", name); return false; }
+    sz = f.size();
+    f.close();
+  }
+  uint32_t rate = 8000;
+  size_t off = 0;
+  uint8_t hdr[6];
+  int hr = 0;
+  if (pe) {
+    File rf = SD.open(voicePackFile, FILE_READ);
+    if (rf && rf.seek(fileBase)) hr = rf.read(hdr, 6);
+    if (rf) rf.close();
+  } else {
+    File rf = SD.open(loosePath, FILE_READ);
+    if (rf) hr = rf.read(hdr, 6);
+    if (rf) rf.close();
+  }
+  if (hr == 6 && memcmp(hdr, "CMV1", 4) == 0) {
+    rate = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8);
+    if (rate < 4000 || rate > 32000) {
+      snprintf(voiceErr, sizeof(voiceErr), "Bad size %s.pcm", name);
+      return false;
+    }
+    off = 6;
+  }
+  size_t data = sz > off ? sz - off : 0;
+  if (data < 8 || data > VOICE_CLIP_MAX) {
+    snprintf(voiceErr, sizeof(voiceErr), "Bad size %s.pcm", name);
+    return false;
+  }
+  return voicePlayChunk(name, pe != nullptr, loosePath, rate, (uint32_t)(fileBase + off), (uint32_t)data);
+}
+
+// Play up to 6 clips in order. Each clip is loaded and played on its own
+// (the rest wait in voicePend), so a prompt only ever needs memory for one
+// clip. A tight heap can no longer drop the action word or the timing word.
+// A "then in X, turn Y" prompt is 5 clips; the extra clips cost RAM only in
+// the small name queue, never a second voice buffer.
+static const int VOICE_PROMPT_MAX = 6;
+static bool voicePlayN(const char *const *names, int n) {
+  voiceErr[0] = 0;
+  if (!voiceOn || !sdOk) return false;
+  if (M5Cardputer.Speaker.isPlaying()) return false;
+  if (voiceContLeft) return false;  // finish the clip that is under way
+  if (n > VOICE_PROMPT_MAX) n = VOICE_PROMPT_MAX;
+  const char *have[VOICE_PROMPT_MAX];
+  int m = 0;
+  for (int i = 0; i < n; i++) {
+    if (!names[i]) break;
+    if (voiceHasClip(names[i])) have[m++] = names[i];
+  }
+  if (m == 0) {
+    if (!voiceHaveClips()) snprintf(voiceErr, sizeof(voiceErr), "No voice.pak in /map");
+    else snprintf(voiceErr, sizeof(voiceErr), "No clip %s (%d found)", names[0] ? names[0] : "?", voiceClipCount());
+    return false;
+  }
+  // A new prompt replaces any leftover tail of an older one, but the clip
+  // already playing is never cut off.
+  voicePendClear();
+  if (!voicePlayOne(have[0])) return false;
+  for (int i = 1; i < m; i++) voicePendPush(have[i], 2);
+  return true;
+}
+
+// Play up to 4 clips (old call sites). f1/f2 are kept in the signature and
+// are not used.
+static bool voicePlay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr,
+                      const char *f1 = nullptr, const char *f2 = nullptr) {
+  (void)f1; (void)f2;
+  const char *cs[4] = {c1, c2, c3, c4};
+  return voicePlayN(cs, 4);
 }
 
 // Spoken "continue straight" clip. v_straight is the fixed clip; a_straight
@@ -5247,6 +5587,9 @@ static const char *voiceActionClip(int kind, uint8_t ctx) {
 // Say "then <next turn>" only when another turn follows soon (metres).
 // About 15 s of travel in each mode: Walk 20 m, Cycle 60 m, Drive 150 m.
 static double voiceThenM() { return etaMode == 0 ? 20.0 : (etaMode == 1 ? 60.0 : 150.0); }
+// Furthest gap for the "then in <distance>" prompt. Up to about 2 miles
+// (Walk and Cycle) or 3 miles (Drive). Beyond that, say just "then <turn>".
+static double voiceThenFarM() { return etaMode == 2 ? 5000.0 : 3500.0; }
 // Distance for the advance prompt. Walk: fixed 100 yards. Cycle and Drive:
 // about the same time ahead at the current speed, clamped per mode.
 static double voiceAdvanceM() {
@@ -5336,13 +5679,42 @@ static int voiceBucket(double d, const char **dc, const char **fc) {
   return b;
 }
 
+// Clips for the second turn in a "then ..." prompt: "then <turn>" or
+// "then in <distance>, <turn>". gapM is the distance from the first turn to
+// the next one, so the distance stays true while the user walks to the first
+// turn. A gap under 5 m gets no distance (the turns are almost one move).
+// Near gaps of 5-15 m say "In ten yards/metres" when that clip exists.
+static int voiceThenClips(const char *act2, double gapM, const char *out[3]) {
+  if (!act2 || !voiceHasClip("a_then")) return 0;
+  out[0] = "a_then";
+  int n = 1;
+  const char *d2 = nullptr;
+  if (gapM >= 5.0 && gapM < 15.0) {
+    const char *ten = ukUnits ? "d_10y" : "d_10";
+    if (voiceHasClip(ten)) d2 = ten;
+  }
+  if (!d2 && gapM > 0.0 && gapM <= voiceThenFarM()) {
+    int b2 = voiceBucket(gapM, nullptr, nullptr);
+    if (b2 > 0) d2 = voiceBucketClip(b2, false);
+  }
+  if (d2) out[n++] = d2;
+  out[n++] = act2;
+  return n;
+}
+
 // Say a prompt, but never say the same clips again within a few seconds.
 // This stops GPS jitter from repeating a prompt (the user hears one prompt
 // per turn). Tap / R sets voiceForceDup to repeat on purpose.
-static bool voiceSay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr,
-                     const char *f1 = nullptr, const char *f2 = nullptr) {
-  char key[96];
-  snprintf(key, sizeof(key), "%s|%s|%s|%s", c1 ? c1 : "", c2 ? c2 : "", c3 ? c3 : "", c4 ? c4 : "");
+static bool voiceSayN(const char *const *cs, int n) {
+  char key[128];
+  int k = 0;
+  key[0] = 0;
+  for (int i = 0; i < n && cs[i]; i++) {
+    int w = snprintf(key + k, sizeof(key) - (size_t)k, "%s%s", i ? "|" : "", cs[i]);
+    if (w < 0) break;
+    if (w >= (int)(sizeof(key) - (size_t)k)) { k = (int)sizeof(key) - 1; break; }
+    k += w;
+  }
   uint32_t now = millis();
   // The same wording twice for the same turn is a repeat (a cluster boundary
   // made the guidance flick to another turn and back for a moment): block it
@@ -5356,7 +5728,7 @@ static bool voiceSay(const char *c1, const char *c2, const char *c3 = nullptr, c
       if ((uint32_t)(now - voiceHistMs[h]) < win) return true;  // already said this just now
     }
   }
-  if (!voicePlay(c1, c2, c3, c4, f1, f2)) return false;
+  if (!voicePlayN(cs, n)) return false;
   snprintf(voiceHistSig[voiceHistNext], sizeof(voiceHistSig[0]), "%s", key);
   voiceHistTurn[voiceHistNext] = voiceSayTurn;
   voiceHistMs[voiceHistNext] = now;
@@ -5366,41 +5738,31 @@ static bool voiceSay(const char *c1, const char *c2, const char *c3 = nullptr, c
   return true;
 }
 
-static void voiceQueuePair(const char *first, const char *second, uint32_t now) {
-  if (!first || !second) return;
-  snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", first);
-  snprintf(voiceAfterNextClip, sizeof(voiceAfterNextClip), "%s", second);
-  voiceNextKind = 2;  // discard if navigation has moved to another turn
-  voiceNextMs = now;
+// Say up to 4 clips (old call sites). f1/f2 are kept in the signature and
+// are not used.
+static bool voiceSay(const char *c1, const char *c2, const char *c3 = nullptr, const char *c4 = nullptr,
+                     const char *f1 = nullptr, const char *f2 = nullptr) {
+  (void)f1; (void)f2;
+  const char *cs[4] = {c1, c2, c3, c4};
+  return voiceSayN(cs, 4);
 }
 
-// A prompt always keeps its timing word even when two clips will not fit in
-// one heap buffer. Speak the first clip, then play the second from the queue.
+// A timed prompt ("In 100 yards." then "Turn right."). Clips stream one at
+// a time, so there is no split or fallback path to lose a word.
 static bool voiceSayTimed(const char *first, const char *when, uint32_t now) {
+  (void)now;
   if (!first || !when) return voiceSay(first, when);
-  if (voicePairFits(first, when) && voiceSay(first, when, nullptr, nullptr, first, when)) return true;
-  if (!voiceSay(first, nullptr)) return false;
-  snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", when);
-  voiceAfterNextClip[0] = 0;
-  voiceNextKind = 2;
-  voiceNextMs = now;
-  voiceErr[0] = 0;
-  return true;
+  return voiceSay(first, when, nullptr, nullptr, first, when);
 }
 
-// Preserve "then <next action>" when all four clips cannot fit in one audio
-// buffer. Speak the complete lead-in, then queue the connector and action as
-// separate short clips. This keeps low-heap prompts clear without a large
-// persistent audio buffer.
+// "..., then <next action>" when another turn follows soon. The four clips
+// stream one by one; when there is no "then" clip, say the plain prompt.
 static bool voiceSayThen(const char *lead1, const char *lead2, const char *next,
                          const char *fallback1, const char *fallback2, uint32_t now,
                          bool queueThenOnFallback = true) {
+  (void)now; (void)queueThenOnFallback;
   if (!next || !voiceHasClip("a_then")) return voiceSay(fallback1, fallback2);
-  if (voiceClipsFit(lead1, lead2, "a_then", next) &&
-      voiceSay(lead1, lead2, "a_then", next)) return true;
-  if (!voiceSay(fallback1, fallback2, nullptr, nullptr, fallback1, fallback2)) return false;
-  if (queueThenOnFallback) voiceQueuePair("a_then", next, now);
-  return true;
+  return voiceSay(lead1, lead2, "a_then", next);
 }
 
 // Spoken ETA: "Estimated arrival time" then "twelve minutes" (or "about one
@@ -5553,6 +5915,49 @@ static void navBeepTick(uint32_t now) {
   }
 }
 
+// Play the next clip of a prompt that is already under way. Returns true
+// while the caller must not start a new prompt. A started prompt always
+// finishes its clips, even when the user passes the turn during it; only a
+// "for X" tail from a straight leg is dropped when the leg ends.
+static bool voicePendTick(const NavResult &nav, uint32_t now) {
+  // A long clip continues in chunks until its end. A clip that has already
+  // started always finishes, like a full prompt did before. Chunks are
+  // queued ahead on the speaker, so this only needs to refill a free half
+  // buffer; when all bytes are queued, wait below for the sound to end.
+  if (voiceContLeft) {
+    voiceContTick(now);
+    if (voiceContLeft) return true;
+  }
+  if (voicePendN == 0) return false;
+  if (!voiceOn || !activeRouteIsStreet || routeVoiceSuspended || nav.kind == NAV_ARRIVE) {
+    voicePendClear();
+    return false;
+  }
+  if (voicePendKind[0] == 0 && !(nav.kind == NAV_STRAIGHT && nav.ctx == CTX_NONE)) {
+    voicePendClear();
+    return false;
+  }
+  if ((uint32_t)(now - voicePendMs) > 25000u) {
+    voicePendClear();
+    return false;
+  }
+  if (M5Cardputer.Speaker.isPlaying()) return true;
+  char nc[24];
+  snprintf(nc, sizeof(nc), "%s", voicePend[0]);
+  for (int i = 1; i < voicePendN; i++) {
+    memcpy(voicePend[i - 1], voicePend[i], sizeof(voicePend[0]));
+    voicePendKind[i - 1] = voicePendKind[i];
+  }
+  voicePendN--;
+  voicePendMs = now;
+  if (voicePlayOne(nc)) voiceLastMs = now;
+  else {
+    if (voiceErr[0]) showToast(voiceErr);
+    voicePendClear();
+  }
+  return true;
+}
+
 static void voiceTick(const NavResult &nav) {
   if (!voiceOn) return;
   uint32_t now = millis();
@@ -5561,45 +5966,24 @@ static void voiceTick(const NavResult &nav) {
   // but it is not safe spoken navigation. The routing failure tone is the
   // only guidance cue available without adding a new voice clip.
   if (!activeRouteIsStreet || routeVoiceSuspended) {
-    voiceNextClip[0] = voiceAfterNextClip[0] = 0;
+    voicePendClear();
     voiceEtaNext = -1;
     voiceEtaForce = false;
     return;
   }
+  // Finish a prompt that is already being spoken before starting a new one.
+  // This must run before the ETA wait, so a long clip can finish its chunks.
+  if (voicePendTick(nav, now)) return;
   // Wait for the ETA time clip: nothing may come between "Estimated arrival
   // time" and the time itself.
   if (voiceEtaNext == 1) return;
-  // Distance queued after a split straight prompt: "Continue straight" ...
-  // "for 200 yards". Drop it if the prompt is no longer a plain straight.
-  if (voiceNextClip[0]) {
-    if ((voiceNextKind == 0 && !(nav.kind == NAV_STRAIGHT && nav.ctx == CTX_NONE)) ||
-        (voiceNextKind == 2 && nav.turnId != voiceLastTurn)) {
-      voiceNextClip[0] = 0;
-      voiceAfterNextClip[0] = 0;
-    } else if (voiceNextKind != 0 && (uint32_t)(now - voiceNextMs) > 10000u) {
-      voiceNextClip[0] = 0;
-      voiceAfterNextClip[0] = 0;
-    } else if (M5Cardputer.Speaker.isPlaying()) {
-      return;
-    } else {
-      char nc[24];
-      snprintf(nc, sizeof(nc), "%s", voiceNextClip);
-      snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", voiceAfterNextClip);
-      voiceAfterNextClip[0] = 0;
-      voiceNextMs = now;
-      if (voicePlay(nc, nullptr, nullptr, nullptr, nc, nullptr)) voiceLastMs = now;
-      else if (voiceErr[0]) showToast(voiceErr);
-      return;
-    }
-  }
   int kind = nav.kind;
   // A straight instruction with a context (cross, straight into/out of a path).
   bool ctxNav = (kind == NAV_STRAIGHT && nav.ctx != CTX_NONE);
   if (kind == NAV_NONE) { voiceLastKind = kind; return; }
   if (kind == NAV_ARRIVE) {
     voiceAlmost = false;
-    voiceNextClip[0] = 0;
-    voiceAfterNextClip[0] = 0;
+    voicePendClear();
     if (voiceLastKind != NAV_ARRIVE && now - voiceLastMs > 1500) {
       const char *clip = destSide < 0 ? "a_dest_left" : (destSide > 0 ? "a_dest_right" : "a_arrive");
       if (!voiceHasClip(clip)) clip = "a_arrive";
@@ -5736,15 +6120,19 @@ static void voiceTick(const NavResult &nav) {
   // voice pack lacks the required clip, wait for an available distance cue
   // instead of emitting an ambiguous bare "Turn right".
   if ((bucket > 0 && !dclip) || (bucket == 0 && !voiceHasClip("d_now"))) return;
-  // If the next maneuver follows closely, name it once: "..., then turn left".
+  // Name the next maneuver too, with its distance when it is known:
+  // "Turn left, then in 10 yards, make a sharp right." Close turns keep the
+  // short "then <turn>" wording. Farther turns (up to voiceThenFarM) give a
+  // real distance, so the walker can plan ahead.
   const char *act2 = nullptr;
-  bool then = false;
-  if ((bucket == 0 || bucket <= 8) && nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE &&
-      nav.nextM > 0.0 && nav.nextM <= voiceThenM() && voiceHasClip("a_then")) {
+  const char *thenClips[3] = {nullptr, nullptr, nullptr};
+  int thenN = 0;
+  if (nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE && nav.nextM > 0.0) {
     act2 = voiceActionClip(nav.nextKind, nav.nextCtx);
     if (!act2) act2 = voiceTurnClip(nav.nextKind);
-    if (act2) then = true;
+    thenN = voiceThenClips(act2, nav.nextM, thenClips);
   }
+  bool then = thenN > 0;
   double advD = voiceAdvanceM();
   bool isPathClip = strncmp(act, "c_path_", 7) == 0;
   // 1. One clear summary right after the last turn (or at the route start):
@@ -5774,18 +6162,9 @@ static void voiceTick(const NavResult &nav) {
     if (fclip && sc) {
       // When the distance bucket did not change after a long wait, add
       // ", then <action>" so the update is not the same sentence again.
-      bool ok;
-      if (bucket == voiceLastBucket && voiceHasClip("a_then")) {
-        ok = voiceSayThen(sc, fclip, act, dclip, act, now, false);
-      } else if (voicePairFits(sc, fclip)) {
-        ok = voiceSay(sc, fclip, nullptr, nullptr, sc, nullptr);
-      } else {
-        ok = voiceSay(sc, nullptr, nullptr, nullptr, sc, nullptr);
-        if (ok) {
-          snprintf(voiceNextClip, sizeof(voiceNextClip), "%s", fclip);
-          voiceNextKind = 0; voiceNextMs = now;
-        }
-      }
+      bool ok = (bucket == voiceLastBucket && voiceHasClip("a_then"))
+                  ? voiceSayThen(sc, fclip, act, dclip, act, now, false)
+                  : voiceSay(sc, fclip, nullptr, nullptr, sc, nullptr);
       if (!ok) { if (voiceErr[0]) showToast(voiceErr); return; }
       voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now;
     }
@@ -5796,7 +6175,8 @@ static void voiceTick(const NavResult &nav) {
     if (voiceStage == 3 && !newTurn) return;
     bool played;
     if (then) {
-      played = voiceSayThen("d_now", act, act2, "d_now", act, now);
+      const char *cs[5] = {"d_now", act, thenClips[0], thenClips[1], thenClips[2]};
+      played = voiceSayN(cs, 5);
     } else if (!ctxNav && kind != NAV_STRAIGHT && nav.enterPath && !isPathClip &&
                voiceHasClip("c_footpath") && voiceHasClip("a_then")) {
       // Old voice pack: no "onto the footpath" clip, add it separately.
@@ -5807,7 +6187,9 @@ static void voiceTick(const NavResult &nav) {
     }
     if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
     voiceLastKind = kind; voiceLastBucket = 0; voiceLastTurn = nav.turnId; voiceLastMs = now; voiceStage = 3;
-    if (then) voiceAnnouncedTurn = nav.nextId;
+    // A close next turn was named here: skip its own advance cue. A far next
+    // turn still gets its full "In X, turn Y" warning later.
+    if (then && nav.nextM <= voiceThenM()) voiceAnnouncedTurn = nav.nextId;
     return;
   }
   // 2b. Close prompt for Cycle and Drive: say the distance again just
@@ -5843,8 +6225,11 @@ static void voiceTick(const NavResult &nav) {
     const char *dc = destSide < 0 ? "a_dest_left" : "a_dest_right";
     if (voiceHasClip(dc)) destClip = dc;
   }
-  if (then) played = voiceSayThen(dclip, act, act2, dclip, act, now);
-  else if (destClip && voiceClipsFit(dclip, act, destClip))
+  if (then) {
+    const char *cs[5] = {dclip, act, thenClips[0], thenClips[1], thenClips[2]};
+    played = voiceSayN(cs, 5);
+  }
+  else if (destClip)
     played = voiceSay(dclip, act, destClip, nullptr, dclip, act);
   else if (!ctxNav && !isPathClip && nav.enterPath && voiceHasClip("a_then") &&
            (voiceHasClip("c_footpath") || voiceHasClip("a_straight"))) {
@@ -5866,7 +6251,7 @@ static void voiceTick(const NavResult &nav) {
   }
   if (!played) { if (voiceErr[0]) showToast(voiceErr); return; }
   voiceLastKind = kind; voiceLastBucket = bucket; voiceLastTurn = nav.turnId; voiceLastMs = now; voiceStage = 2;
-  if (then) voiceAnnouncedTurn = nav.nextId;
+  if (then && nav.nextM <= voiceThenM()) voiceAnnouncedTurn = nav.nextId;
 }
 
 static void drawDirView() {
@@ -5972,7 +6357,7 @@ static void drawDirView() {
   view.setCursor(74, 74);
   if (!motion.live()) { view.setTextColor(H_WARN); view.print("No fix (last pos)"); }
   else if (motion.deadReckoning()) { view.setTextColor(H_WARN); view.print("GPS lost: DR"); }
-  else if (!activeRouteIsStreet) { view.setTextColor(H_WARN); view.print("No roads: direct"); }
+  else if (!activeRouteIsStreet) { view.setTextColor(H_WARN); view.print("No roads: use Sync app"); }
   else {
     view.setTextColor(darkNow ? H_MINT : 0x0468);
     view.print(ETA_NAMES[etaMode]);
@@ -6087,9 +6472,10 @@ static void drawBars() {
   if (millis() < toastUntil) {
     botBar.setTextColor(C_WARN);
     printL(toast);
-  } else if (page == PAGE_SEARCH && sCount && (sQuery[0] || sNearby) && !sPending) {
+  } else if (page == PAGE_SEARCH && sCount && (sQuery[0] || sNearby || sRecentPlaces) && !sPending) {
     botBar.setTextColor(H_DIM);
-    printL(searchRoute ? "Enter: route   ; . pick   Del: back" : "Enter: map   ; . pick   Del: back");
+    if (sRecentPlaces && !sQuery[0]) printL(searchRoute ? "Enter: route ; . pick  Del: delete" : "Enter: map ; . pick  Del: delete");
+    else printL(searchRoute ? "Enter: route   ; . pick   Del: back" : "Enter: map   ; . pick   Del: back");
   } else if (page == PAGE_SEARCH) {
     botBar.setTextColor(H_DIM);
     printL(searchRoute ? "; . pick   Enter go   Del back" : "; . pick   Enter map   Del back");
@@ -6099,7 +6485,7 @@ static void drawBars() {
     else printL("Enter: go  Del: del/back  N: coords");
   } else if (page == PAGE_SAVED) {
     botBar.setTextColor(H_DIM);
-    printL(savedRenaming ? "Type a name   Enter: save" : "; . pick  R rename  Enter route  Del back");
+    printL(savedRenaming ? "Type a name   Enter: save" : "; . pick  R rename  Del: del/back");
   } else if (page == 1) {
     botBar.setTextColor(H_DIM);
     printL("Press a key to change a setting");
@@ -6180,7 +6566,7 @@ static void drawBars() {
 static void openNearby() {
   double la, lo;
   if (!havePos(la, lo)) { la = vLat; lo = vLon; }
-  sNearby = true; sQuery[0] = 0; sCount = 0; sSearched = false; sPending = false;
+  sNearby = true; sRecentPlaces = false; sQuery[0] = 0; sCount = 0; sSearched = false; sPending = false;
   sSel = 0; sTop = 0;
   searchRoute = true; searchReturnPage = PAGE_HOME; pickForWpt = false;
   page = PAGE_SEARCH;
@@ -6198,12 +6584,12 @@ static void openNearby() {
     nearCacheLat = la; nearCacheLon = lo; nearCacheAt = now;
   }
   sSearched = true;
-  showToast(sCount ? "Near you" : "No places near you");
+  showToast(sCount ? "Near you" : (placesOk ? "No places near you" : "No places: use O-NAV Sync"));
   dirty = true;
 }
 static void openGoTo() {
   // Garmin-style "Where to?" menu: search, coordinates, home, work, recents, saved.
-  coordMode = 0; pickForWpt = false; searchRoute = false; sNearby = false;
+  coordMode = 0; pickForWpt = false; searchRoute = false; sNearby = false; sRecentPlaces = false;
   whereSel = 0; whereTop = 0;
   page = PAGE_COORD; dirty = true;
 }
@@ -6400,10 +6786,13 @@ static void drawSavedView() {
     view.drawRoundRect(21, 29, SCR_W - 42, 48, 9, H_ACCENT);
     view.setTextColor(H_ACCENT);
     view.setCursor(28, 34); view.print("Rename preset");
-    view.setTextColor(H_TEXT);
-    char rb[40];
-    snprintf(rb, sizeof(rb), "%s_", savedRenameBuf);
+    char rb[48];
+    bool hasBuf = savedRenameBuf[0] != 0;
+    const char *shown = savedRenameBuf;
+    if (!hasBuf && savedRenameIdx >= 0 && savedRenameIdx < (int)savedLocs.size()) shown = savedLocs[savedRenameIdx].name;
+    snprintf(rb, sizeof(rb), "%s%s", shown, hasBuf ? "_" : "");
     fitText(view, rb, SCR_W - 56, rb, sizeof(rb));
+    view.setTextColor(hasBuf ? H_TEXT : H_DIM);
     view.setCursor(28, 49); view.print(rb);
     view.setTextColor(H_DIM);
     view.setCursor(28, 65); view.print("Enter: save   Tab: cancel");
@@ -6604,22 +6993,27 @@ static void voicePromptNow() {
 
 // Speak one cue now, before a blocking job. Wait for any playing clip first.
 static void playVoiceNow(const char *clip, const char *clip2 = nullptr) {
-  // Let a clip that is already playing finish first (up to 2.5 s), so two
-  // prompts never cut each other off. A stale prompt is stopped only when it
-  // runs past this short wait.
-  if (M5Cardputer.Speaker.isPlaying()) {
+  // Let the current prompt finish before speaking a route/reroute cue. If it
+  // takes longer than the short wait, leave it alone and skip this optional
+  // cue: cutting off "GPS signal lost" (or a turn instruction) is worse than
+  // missing "Routing..." once.
+  if (M5Cardputer.Speaker.isPlaying() || voiceContLeft) {
     uint32_t w0 = millis();
-    while (M5Cardputer.Speaker.isPlaying() && millis() - w0 < 2500) { gnss.poll(); delay(10); }
-    if (M5Cardputer.Speaker.isPlaying()) M5Cardputer.Speaker.stop();
+    while ((M5Cardputer.Speaker.isPlaying() || voiceContLeft) && millis() - w0 < 2500) {
+      gnss.poll(); voiceContTick(millis()); delay(10);
+    }
+    if (M5Cardputer.Speaker.isPlaying() || voiceContLeft) return;
   }
-  voiceNextClip[0] = 0;
-  voiceAfterNextClip[0] = 0;
+  voicePendClear();
   if (!voicePlay(clip, clip2)) return;
   voiceLastMs = millis();
   uint32_t t0 = millis();
-  while (M5Cardputer.Speaker.isPlaying() && millis() - t0 < 3500) { gnss.poll(); delay(10); }
+  while ((M5Cardputer.Speaker.isPlaying() || voiceContLeft) && millis() - t0 < 6000) { gnss.poll(); voiceContTick(millis()); delay(10); }
   delay(70);
-  if (!M5Cardputer.Speaker.isPlaying() && voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
+  if (!M5Cardputer.Speaker.isPlaying() && !voiceContLeft && voiceBuf) {
+    free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0;
+    voiceBufBusy[0] = voiceBufBusy[1] = false;
+  }
 }
 
 static void playRerouteVoice(const char *clip) {
@@ -6711,7 +7105,7 @@ static void startRouteTo(double lat, double lon, const char *name, bool sayRerou
   Waypoint w = {lat, lon, ""};
   snprintf(w.name, sizeof(w.name), "%s", name);
   waypoints.push_back(w); wptSel = 0; saveWpts();
-  voiceNextClip[0] = voiceAfterNextClip[0] = 0;
+  voicePendClear();
   voiceAnnouncedTurn = -1;
   voiceStraightJunctionLast = -1;
   voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1; voiceLastMs = 0; voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
@@ -6882,10 +7276,11 @@ static void handleKeys() {
             size_t len = strlen(src);
             while (len > 0 && src[len - 1] == ' ') len--;
             if (len > 31) len = 31;
-            memcpy(savedLocs[savedSel].name, src, len);
-            savedLocs[savedSel].name[len] = 0;
-            if (!savedLocs[savedSel].name[0]) snprintf(savedLocs[savedSel].name, sizeof(savedLocs[savedSel].name), "Saved %d", savedSel + 1);
-            saveWpts();
+            if (len > 0) {
+              memcpy(savedLocs[savedSel].name, src, len);
+              savedLocs[savedSel].name[len] = 0;
+              saveWpts();
+            }
           }
           savedRenaming = false; dirty = true; return;
         }
@@ -6922,8 +7317,7 @@ static void handleKeys() {
     if (st.del && !repeat) {
       const WhereItem &it = whereBuf.item[whereSel];
       if (it.src == 1 && it.idx < recents.size()) {
-        recents.erase(recents.begin() + it.idx);
-        saveRecents();
+        deleteRecentAt(it.idx);
         showToast("Recent deleted");
       } else if (it.src == 2 && it.idx < savedLocs.size()) {
         savedLocs.erase(savedLocs.begin() + it.idx);
@@ -6954,6 +7348,15 @@ static void handleKeys() {
     if (st.del) {
       int n = strlen(sQuery);
       if (n) { sQuery[n - 1] = 0; sPending = n > 1; sSearched = false; sCount = 0; sTypedMs = now; }
+      else if (sRecentPlaces && sCount && !repeat) {
+        int sel = sSel < (int)recents.size() ? sSel : (int)recents.size() - 1;
+        if (deleteRecentAt(sel)) {
+          openRecentPlaces();
+          sSel = sel < sCount ? sel : (sCount ? sCount - 1 : 0);
+          sTop = 0;
+          showToast("Recent deleted");
+        }
+      }
       else if (!repeat) { page = searchReturnPage; searchRoute = false; sNearby = false; searchReturnPage = 0; }
       dirty = true;
       return;
@@ -6997,7 +7400,7 @@ static void handleKeys() {
       if (c == ';' || c == ',') { if (sSel > 0) sSel--; }
       else if (c == '.') { if (sSel < sCount - 1) sSel++; }
       else if (c == '/' && !repeat && sCount) { st.enter = true; }
-      else if ((c == 'w' || c == 'W') && sCount > 0 && (sQuery[0] || sNearby)) {
+      else if ((c == 'w' || c == 'W') && sCount > 0 && (sQuery[0] || sNearby || sRecentPlaces)) {
         const PlaceRec &pr = sRes[sSel];
         Waypoint w = {pr.lat, pr.lon, ""};
         strncpy(w.name, nameOf(pr), 31); w.name[31] = 0;
@@ -7011,7 +7414,7 @@ static void handleKeys() {
       }
       else if (c == '`') { page = 0; }
       else if (isalnum((unsigned char)c) || c == ' ' || c == '-' || c == '\'') {
-        if (sNearby) { sNearby = false; sQuery[0] = 0; sCount = 0; }
+        if (sNearby || sRecentPlaces) { sNearby = false; sRecentPlaces = false; sQuery[0] = 0; sCount = 0; }
         int n = strlen(sQuery);
         if (n < (int)sizeof(sQuery) - 1) { sQuery[n] = c; sQuery[n + 1] = 0; }
         sPending = true; sSearched = false; sTypedMs = now;
@@ -7054,11 +7457,11 @@ static void handleKeys() {
           size_t len = strlen(src);
           while (len > 0 && src[len - 1] == ' ') len--;
           if (len > 31) len = 31;
-          memcpy(savedLocs[savedRenameIdx].name, src, len);
-          savedLocs[savedRenameIdx].name[len] = 0;
-          if (!savedLocs[savedRenameIdx].name[0])
-            snprintf(savedLocs[savedRenameIdx].name, sizeof(savedLocs[savedRenameIdx].name), "Saved %d", savedRenameIdx + 1);
-          saveWpts();
+          if (len > 0) {
+            memcpy(savedLocs[savedRenameIdx].name, src, len);
+            savedLocs[savedRenameIdx].name[len] = 0;
+            saveWpts();
+          }
         }
         savedRenaming = false; savedRenameIdx = -1; dirty = true; return;
       }
@@ -7074,7 +7477,29 @@ static void handleKeys() {
       }
       dirty = true; return;
     }
-    if (st.tab || st.del) { page = PAGE_HOME; dirty = true; return; }
+    if (st.tab) { page = PAGE_HOME; dirty = true; return; }
+    if (st.del && !repeat && n > 0 && savedPageSel < n) {
+      const QuickDest &q = quickBuf[savedPageSel];
+      int ri = findRecent(q.lat, q.lon, q.name);
+      if (ri >= 0) {
+        deleteRecentAt(ri);
+        showToast("Recent deleted");
+        int nn = buildQuickDests(quickBuf, 40);
+        if (savedPageSel >= nn) savedPageSel = nn ? nn - 1 : 0;
+        dirty = true; return;
+      }
+      for (int i = 0; i < (int)savedLocs.size(); i++) {
+        if (strcmp(savedLocs[i].name, q.name) == 0 && fabs(savedLocs[i].lat - q.lat) < 1e-5 && fabs(savedLocs[i].lon - q.lon) < 1e-5) {
+          savedLocs.erase(savedLocs.begin() + i);
+          saveWpts();
+          showToast("Saved place deleted");
+          int nn = buildQuickDests(quickBuf, 40);
+          if (savedPageSel >= nn) savedPageSel = nn ? nn - 1 : 0;
+          dirty = true; return;
+        }
+      }
+    }
+    if (st.del) { page = PAGE_HOME; dirty = true; return; }
     if ((st.enter || (aRight && !repeat)) && n > 0) {
       if (savedPageSel >= n) savedPageSel = n - 1;
       startRouteTo(quickBuf[savedPageSel].lat, quickBuf[savedPageSel].lon, quickBuf[savedPageSel].name, false);
@@ -7155,11 +7580,23 @@ static void handleKeys() {
         mapCard = 0;
         startHereFrom(cardLat, cardLon);
       } else if (mapCardSel == 2) {
-        // Save this place as a named preset for the Go button and Go to list.
-        // Rename it on the Saved page with R.
+        // Save this place as a named preset for the Go button, Go to list,
+        // and O-NAV Sync. Ask for the name at once on the Saved page.
         mapCard = 0;
-        addSavedPreset(cardLat, cardLon, cardName);
-        showToast("Preset saved");
+        int si = addSavedPreset(cardLat, cardLon, cardName);
+        if (si >= 0) {
+          int nn = buildQuickDests(quickBuf, 40);
+          savedPageSel = 0;
+          for (int i = 0; i < nn; i++) {
+            if (strcmp(quickBuf[i].name, savedLocs[si].name) == 0 &&
+                fabs(quickBuf[i].lat - savedLocs[si].lat) < 1e-6 &&
+                fabs(quickBuf[i].lon - savedLocs[si].lon) < 1e-6) { savedPageSel = i; break; }
+          }
+          savedPageTop = savedPageSel >= 6 ? savedPageSel - 5 : 0;
+          savedRenaming = true; savedRenameIdx = si;
+          savedRenameBuf[0] = 0;
+          page = PAGE_SAVED;
+        }
         dirty = true;
       } else {
         // Mark this place for O-NAV Sync (download tiles/places/roads here).
@@ -7334,12 +7771,6 @@ static void handleKeys() {
               mapPanned = false;
             } else showToast("No home yet: press J twice");
             break;
-          case 'g': case 'G': {
-            // Get me home: make Home the only stop, plan the route, start guidance.
-            if (!homeValid) { showToast("No home yet: press J twice"); break; }
-            startRouteTo(homeLat, homeLon, "Home", true);
-            break;
-          }
           case 'n': case 'N': {
             nightMode = (nightMode + 1) % 3;
             char t[40];
@@ -7377,7 +7808,7 @@ static void handleKeys() {
             voiceHistNext = 0;
             if (!voiceOn) {
               M5Cardputer.Speaker.stop();
-              voiceNextClip[0] = voiceAfterNextClip[0] = 0;
+              voicePendClear();
               voiceEtaNext = -1;
               if (voiceBuf) { free(voiceBuf); voiceBuf = nullptr; voiceBufCap = 0; }
             }
@@ -7406,7 +7837,7 @@ static void handleKeys() {
               bool sameFoot = activeRouteMode == etaMode;
               if (sameFoot) {
                 modeReplanPending = false;
-                voiceNextClip[0] = voiceAfterNextClip[0] = 0;
+                voicePendClear();
                 voiceAnnouncedTurn = -1;
                 voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1;
                 voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
@@ -7428,17 +7859,28 @@ static void handleKeys() {
             dirty = true;
             break;
           case 'm': case 'M': {
-            volIdx = (volIdx + 1) % 5;
+            volIdx = (volIdx + 1) % VOL_STEPS;
             M5Cardputer.Speaker.setVolume(VOL_LEVELS[volIdx]);
             saveSettings();
             char t[48];
-            snprintf(t, sizeof(t), "Volume: %s (%d/5)", VOL_NAMES[volIdx], volIdx + 1);
+            snprintf(t, sizeof(t), "Volume: %s (%d/%d)", VOL_NAMES[volIdx], volIdx + 1, VOL_STEPS);
             showToast(t);
             if (VOL_LEVELS[volIdx]) M5Cardputer.Speaker.tone(1800, 100);
             break;
           }
+          case 'l': case 'L': {
+            // Volume down: one step back through the same list as M.
+            volIdx = (volIdx + VOL_STEPS - 1) % VOL_STEPS;
+            M5Cardputer.Speaker.setVolume(VOL_LEVELS[volIdx]);
+            saveSettings();
+            char t[48];
+            snprintf(t, sizeof(t), "Volume: %s (%d/%d)", VOL_NAMES[volIdx], volIdx + 1, VOL_STEPS);
+            showToast(t);
+            if (VOL_LEVELS[volIdx]) M5Cardputer.Speaker.tone(1300, 100);
+            break;
+          }
           case 'p': case 'P': saveSyncPoint(); break;
-          case 's': case 'S': searchRoute = false; searchReturnPage = 0; pickForWpt = false; page = PAGE_SEARCH; dirty = true; break;
+          case 's': case 'S': searchRoute = false; searchReturnPage = 0; pickForWpt = false; page = PAGE_SEARCH; openRecentPlaces(); dirty = true; break;
           case 'h': case 'H': page = 3; dirty = true; break;
         }
     }
@@ -7541,7 +7983,7 @@ void setup() {
   if (mapRenderer.packCount() > 0) tilesOk = true;
 
   if (!sdOk) splash("No SD card: no atlas or map");
-  else if (!tilesOk) splash("No map data in /map/tiles");
+  else if (!tilesOk) splash("No tiles: use O-NAV Sync");
   if (!sdOk || !tilesOk) delay(1500);
   M5Cardputer.Display.fillScreen(0x0000);
   if (havePos(vLat, vLon)) {
@@ -7571,7 +8013,7 @@ void loop() {
     if (!waypoints.empty() && activeRoute.size() >= 2) {
       // Fast E presses can land back on the same mode.
       if (activeRouteMode == etaMode) {
-        voiceNextClip[0] = voiceAfterNextClip[0] = 0;
+        voicePendClear();
         voiceAnnouncedTurn = -1;
         voiceLastKind = -1; voiceLastBucket = -1; voiceLastTurn = -1;
         voiceAlmost = false; voiceHeadDone = false; voiceKick = true;
@@ -7676,7 +8118,9 @@ void loop() {
   if (screenOff) {
     if (motion.live() && !activeRoute.empty()) {
       static uint32_t lastSleepVoiceMs = 0;
-      if (voiceKick || now - lastSleepVoiceMs > (simOn ? 100u : 500u)) {
+      // Poll faster while a prompt is still streaming its clips.
+      uint32_t vEvery = voiceContLeft ? 12u : (voicePendN ? 20u : (simOn ? 100u : 500u));
+      if (voiceKick || now - lastSleepVoiceMs > vEvery) {
         lastSleepVoiceMs = now;
         NavResult vn = computeNav(motion.lat(), motion.lon(), true);
         if (voiceOn) {
@@ -7700,7 +8144,9 @@ void loop() {
     // Voice runs here for both the map and the guide page. It no longer
     // waits for the guide redraw, so prompts arrive on time.
     static uint32_t lastMapVoiceMs = 0;
-    if (voiceKick || now - lastMapVoiceMs > (simOn ? 100u : 500u)) {
+    // Poll faster while a prompt is still streaming its clips.
+    uint32_t vEvery = voiceContLeft ? 12u : (voicePendN ? 20u : (simOn ? 100u : 500u));
+    if (voiceKick || now - lastMapVoiceMs > vEvery) {
       lastMapVoiceMs = now;
       voiceKick = false;
       NavResult vn = computeNav(motion.lat(), motion.lon(), true);
@@ -7736,20 +8182,25 @@ void loop() {
     static bool offWarned = false;
     // Wider off-route limit for noisy city GPS, and no checks just after a
     // new plan (the start position may be from before the slow calculation).
-    // Walk uses a tighter limit (35 m) and a shorter wait/cooldown so a
-    // missed hidden path entrance is reported sooner; the good-fix gate
-    // still rejects GPS jumps.
+    // Keep the off-route threshold wide enough for ordinary city GPS drift.
     double limitM = etaMode == 0 ? 50.0 : (etaMode == 1 ? 60.0 : 50.0);
-    uint32_t confirmMs = etaMode == 0 ? 5000u : 6000u;
-    uint32_t replanGapMs = 20000u;
+    uint32_t confirmMs = etaMode == 0 ? 8000u : 10000u;
+    static uint32_t replanGapMs = 45000u;
     // Ignore a poor-accuracy fix for rerouting; wait for a better fix.
     // A 35 m walking limit with 5 s checks replanned again and again on
     // ordinary city GPS jitter, and every replan repeated the prompts/ETA.
     bool goodFix = gnss.fix.hdop <= 4.0f || gnss.fix.hdop > 50.0f;
     bool canReplan = motion.gpsFresh();  // do not replan from dead reckoning
     bool afterPlan = (int32_t)(now - offRouteHoldMs) < 0;
-    if (offM > limitM && goodFix && canReplan && !afterPlan) {
-      // Off the route: wait 5 s to be sure it is not a GPS jump, then replan
+    bool keepOffTimer = offSinceMs && offM > limitM * 0.70 && goodFix && canReplan && !afterPlan;
+    // Walk: near the destination pin the route can end at the nearest path,
+    // so the last metres to the pin are off the route line. Do not call this
+    // off-route or replan to the same path end again and again.
+    bool nearPinWalk = etaMode == 0 && pinValid &&
+                       geo::distM(motion.lat(), motion.lon(), pinLat, pinLon) <= 250.0;
+    if (offM > limitM && goodFix && canReplan && !afterPlan && !nearPinWalk) {
+      // Off the route: wait for several good fixes so GPS jitter does not
+      // start repeated routing work while the user is moving.
       // from the current position. Old route is kept if replan fails.
       if (!offSinceMs) {
         offSinceMs = now;
@@ -7758,24 +8209,37 @@ void loop() {
           if (voicePlay("a_offroute", nullptr)) { voiceLastMs = now; offWarned = true; }
         }
       }
-      if (now - offSinceMs > confirmMs && now - lastReplanMs > replanGapMs) {
+      if (now - offSinceMs > confirmMs && (!lastReplanMs || now - lastReplanMs > replanGapMs)) {
         offSinceMs = 0; offWarned = false;
         bool wasStreet = activeRouteIsStreet;
         showToast("Rerouting...");
         drawBars();
         showBusy("Rerouting", pinName[0] ? pinName : "Destination");
         playRerouteVoice();  // full clip first, then the routing work
-        if (replanRest()) {
+        bool replanned = replanRest();
+        if (replanned) {
           setReplanFromLen();
           showToast("Route updated");
           lastRouteLat = motion.lat(); lastRouteLon = motion.lon();
+          // Routing can take long enough for a walking user to move well
+          // beyond the fix used at its start. Give the new route time to
+          // settle before considering another automatic replan.
+          offRouteHoldMs = millis() + 20000u;
+          replanGapMs = 45000u;
         } else if (wasStreet) {
           showToast(routeFailReason[0] ? routeFailReason : "Route failed");
+          // A failed plan leaves the old route active. Avoid retrying the
+          // same failed search every few seconds while the user keeps going.
+          replanGapMs = 60000u;
+          offWarned = true;
+        } else {
+          replanGapMs = 60000u;
+          offWarned = true;
         }
         lastReplanMs = millis();  // count the gap from the end of the slow replan
         dirty = true;
       }
-    } else {
+    } else if (!keepOffTimer) {
       bool resumedVoice = routeVoiceSuspended;
       routeVoiceSuspended = false;
       if (offWarned || resumedVoice) {

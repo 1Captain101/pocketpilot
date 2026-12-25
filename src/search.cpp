@@ -15,6 +15,7 @@ struct FH {
   bool open(const char *p) { f = fopen(p, "rb"); return f != nullptr; }
   bool seek(uint32_t pos) { return fseek(f, pos, SEEK_SET) == 0; }
   int read(void *b, int n) { return (int)fread(b, 1, n, f); }
+  uint32_t size() { long at = ftell(f); if (at < 0 || fseek(f, 0, SEEK_END) != 0) return 0; long end = ftell(f); fseek(f, at, SEEK_SET); return end < 0 ? 0 : (uint32_t)end; }
   void close() { if (f) { fclose(f); f = nullptr; } }
   operator bool() const { return f != nullptr; }
 };
@@ -31,6 +32,7 @@ struct FH {
   bool open(const char *p) { f = SD.open(p, FILE_READ); return (bool)f; }
   bool seek(uint32_t pos) { return f.seek(pos); }
   int read(void *b, int n) { return f.read((uint8_t *)b, n); }
+  uint32_t size() { return (uint32_t)f.size(); }
   void close() { if (f) f.close(); }
   operator bool() { return (bool)f; }
 };
@@ -62,7 +64,11 @@ struct DB {
     uint8_t h[8];
     if (idx.read(h, 8) != 8 || memcmp(h, "PIX1", 4)) { idx.close(); dat.close(); return false; }
     memcpy(&count, h + 4, 4);
-    if (count == 0) { idx.close(); dat.close(); return false; }
+    // Reject truncated or corrupt indexes before trusting their count. Every
+    // record is fixed width, so this also keeps later offset arithmetic sane.
+    if (count == 0 || (uint64_t)HDR + (uint64_t)count * ENT > idx.size()) {
+      idx.close(); dat.close(); return false;
+    }
     return true;
   }
   void close() { idx.close(); dat.close(); }
@@ -236,8 +242,7 @@ int PlaceSearch::search(const char *q, bool hasPos, double lat, double lon, Plac
       bool done = false;
       while (!done && i < db.count && scanned < SCAN) {
         int n = (int)((db.count - i) < 32 ? (db.count - i) : 32);
-        db.idx.seek(HDR + i * ENT);
-        db.idx.read(blk, n * ENT);
+        if (!db.idx.seek(HDR + i * ENT) || db.idx.read(blk, n * ENT) != n * ENT) break;
         for (int e = 0; e < n; e++) {
           const uint8_t *p = blk + e * ENT;
           if (memcmp(p, pk, pl) != 0) { done = true; break; }

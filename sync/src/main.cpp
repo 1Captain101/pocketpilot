@@ -49,7 +49,8 @@ static bool dirty = true;
 static int homeSel = 0;
 
 struct Preset { double lat, lon; char name[40]; };
-static Preset presets[16];
+static const int MAX_PRESETS = 24;
+static Preset presets[MAX_PRESETS];
 static int presetCount = 0;
 static int placeSel = 0;
 // Point saved by the O-NAV app (key P): /map/sync_point.txt, "lat lon name"
@@ -151,7 +152,7 @@ static void hintLine(const char *s) {
   auto &d = M5Cardputer.Display;
   d.setFont(&fonts::Font0);
   d.setTextColor(C_DIM);
-  d.setCursor(8, 125);
+  d.setCursor(8, 123);
   d.print(s);
   d.setFont(&fonts::efontCN_12);
 }
@@ -159,27 +160,52 @@ static void hintLine(const char *s) {
 // ---------- data on SD ----------
 static void loadPresets() {
   presetCount = 0;
-  File f = SD.open("/map/presets.txt", FILE_READ);
-  if (!f) return;
-  while (f.available() && presetCount < 16) {
-    String l = f.readStringUntil('\n');
-    l.trim();
-    if (!l.length() || l[0] == '#') continue;
-    char key = 0, nm[40] = "";
-    double la = 0, lo = 0;
-    int z = 0;
-    char buf[96];
-    strncpy(buf, l.c_str(), sizeof(buf) - 1);
-    buf[sizeof(buf) - 1] = 0;
-    int got = sscanf(buf, "%c %lf %lf %d %39[^\n]", &key, &la, &lo, &z, nm);
-    if (got < 4) continue;
-    if (la < -90 || la > 90 || lo < -180 || lo > 180) continue;
+  auto addPreset = [](double la, double lo, const char *nm) {
+    if (presetCount >= MAX_PRESETS) return;
+    if (la < -90 || la > 90 || lo < -180 || lo > 180) return;
+    // Sync point has its own list row (Map app point), so skip it here.
+    if (strcmp(nm, "Sync point") == 0) return;
     presets[presetCount].lat = la;
     presets[presetCount].lon = lo;
     snprintf(presets[presetCount].name, sizeof(presets[presetCount].name), "%s", nm[0] ? nm : "Preset");
     presetCount++;
+  };
+  File f = SD.open("/map/presets.txt", FILE_READ);
+  if (f) {
+    while (f.available() && presetCount < MAX_PRESETS) {
+      String l = f.readStringUntil('\n');
+      l.trim();
+      if (!l.length() || l[0] == '#') continue;
+      char key = 0, nm[40] = "";
+      double la = 0, lo = 0;
+      int z = 0;
+      char buf[96];
+      strncpy(buf, l.c_str(), sizeof(buf) - 1);
+      buf[sizeof(buf) - 1] = 0;
+      int got = sscanf(buf, "%c %lf %lf %d %39[^\n]", &key, &la, &lo, &z, nm);
+      if (got < 4) continue;
+      addPreset(la, lo, nm);
+    }
+    f.close();
   }
-  f.close();
+  // Older O-NAV builds saved presets only in /map/saved.txt (lat lon name).
+  if (presetCount == 0) {
+    File g = SD.open("/map/saved.txt", FILE_READ);
+    if (g) {
+      while (g.available() && presetCount < MAX_PRESETS) {
+        String l = g.readStringUntil('\n');
+        l.trim();
+        if (!l.length()) continue;
+        double la = 0, lo = 0;
+        int pos = 0;
+        char nm[40] = "";
+        if (sscanf(l.c_str(), "%lf %lf %n", &la, &lo, &pos) < 2) continue;
+        if (pos > 0 && l[pos]) { strncpy(nm, l.c_str() + pos, sizeof(nm) - 1); nm[sizeof(nm) - 1] = 0; }
+        addPreset(la, lo, nm);
+      }
+      g.close();
+    }
+  }
 }
 
 static void loadSyncPoint() {
@@ -705,17 +731,6 @@ static void roadsTask(void *arg) {
   doneMode = 2;
   donePlaces = doneKeys = 0;
   doneMsg[0] = 0;
-  snprintf(prunMsg, sizeof(prunMsg), "Connecting WiFi...");
-  drawPrun();
-  if (!connectWifi()) {
-    snprintf(doneTitle, sizeof(doneTitle), "WiFi failed");
-    snprintf(doneMsg, sizeof(doneMsg), "Menu 4: scan+save WiFi (status %d)", connectStatus);
-    doneOk = false;
-    dirty = true;
-    state = ST_DONE;
-    vTaskDelete(NULL);
-    return;
-  }
   if (!SD.exists("/map/roads")) SD.mkdir("/map/roads");
   char slug[32];
   int sl = 0;
@@ -732,14 +747,37 @@ static void roadsTask(void *arg) {
   snprintf(loName, sizeof(loName), "%s_lo.bin", slug);
   snprintf(hiPath, sizeof(hiPath), "/map/roads/%s", hiName);
   snprintf(loPath, sizeof(loPath), "/map/roads/%s", loName);
-  const char *tmp = "/map/roads_tmp.json";
-  uint32_t nH = 0, eH = 0, nL = 0, eL = 0;
-  bool okH = false, okL = false;
   int roadRad = RRADII[pRadIdx];
   bool mainOnly = roadRad > 3000;  // large areas: main roads only
+  bool haveH = SD.exists(hiPath), haveL = SD.exists(loPath);
+  if (haveH && haveL) {
+    snprintf(doneTitle, sizeof(doneTitle), "Already saved");
+    snprintf(doneMsg, sizeof(doneMsg), "Skipped: already have roads");
+    doneOk = true;
+    dirty = true;
+    state = ST_DONE;
+    vTaskDelete(NULL);
+    return;
+  }
+  snprintf(prunMsg, sizeof(prunMsg), "Connecting WiFi...");
+  drawPrun();
+  if (!connectWifi()) {
+    snprintf(doneTitle, sizeof(doneTitle), "WiFi failed");
+    snprintf(doneMsg, sizeof(doneMsg), "Menu 4: scan+save WiFi (status %d)", connectStatus);
+    doneOk = false;
+    dirty = true;
+    state = ST_DONE;
+    vTaskDelete(NULL);
+    return;
+  }
+  const char *tmp = "/map/roads_tmp.json";
+  uint32_t nH = 0, eH = 0, nL = 0, eL = 0;
+  bool okH = haveH, okL = haveL;
   bool got = false;
   // 1. detailed roads, 1 km around the point (only for 1-3 km areas)
-  if (!mainOnly && !taskStop) {
+  if (haveH) {
+    // already on the card: keep it
+  } else if (!mainOnly && !taskStop) {
     for (int attempt = 0; attempt < 2 && !got && !taskStop; attempt++) {
       snprintf(prunMsg, sizeof(prunMsg), "Detailed roads... try %d/2", attempt + 1);
       drawPrun();
@@ -757,7 +795,7 @@ static void roadsTask(void *arg) {
   }
   // 2. major roads, larger radius
   got = false;
-  if (!taskStop) {
+  if (!haveL && !taskStop) {
     snprintf(prunMsg, sizeof(prunMsg), "Connecting WiFi...");
     drawPrun();
     if (connectWifi()) {
@@ -791,8 +829,14 @@ static void roadsTask(void *arg) {
     doneOk = false;
   } else if (okH || okL) {
     snprintf(doneTitle, sizeof(doneTitle), "Roads saved");
-    snprintf(doneMsg, sizeof(doneMsg), "%s%s", (okH && okL) ? "" : "Partial: ", (okH && okL) ? "Map: " : (okH ? "only detailed" : "only main"));
-    if (okH && okL) snprintf(doneMsg, sizeof(doneMsg), "%.5f, %.5f", jobLat, jobLon);
+    if ((haveH || haveL) && nH + nL == 0)
+      snprintf(doneMsg, sizeof(doneMsg), "Skipped existing roads");
+    else if (haveH || haveL)
+      snprintf(doneMsg, sizeof(doneMsg), "Kept old, added missing part");
+    else if (okH && okL)
+      snprintf(doneMsg, sizeof(doneMsg), "%.5f, %.5f", jobLat, jobLon);
+    else
+      snprintf(doneMsg, sizeof(doneMsg), "%s%s", "Partial: ", (okH ? "only detailed" : "only main"));
     doneOk = true;
   } else {
     snprintf(doneTitle, sizeof(doneTitle), "Roads failed");
@@ -827,6 +871,30 @@ static void prunTask(void *arg) {
   doneMode = 1;
   donePlaces = doneKeys = 0;
   doneMsg[0] = 0;
+  const char *tmpJson = "/map/places_tmp.json";
+  if (!SD.exists("/map/places")) SD.mkdir("/map/places");
+  char base[72], datPath[80], idxPath[80];
+  snprintf(base, sizeof(base), "/map/places/area_%.4f_%.4f", jobLat, jobLon);
+  snprintf(datPath, sizeof(datPath), "%s.dat", base);
+  snprintf(idxPath, sizeof(idxPath), "%s.idx", base);
+  if (SD.exists(datPath) && SD.exists(idxPath)) {
+    uint32_t have = 0;
+    File f = SD.open(datPath, FILE_READ);
+    if (f) {
+      uint8_t h[8];
+      if (f.read(h, 8) == 8 && !memcmp(h, "PLC1", 4))
+        have = (uint32_t)h[4] | ((uint32_t)h[5] << 8) | ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
+      f.close();
+    }
+    donePlaces = have;
+    snprintf(doneTitle, sizeof(doneTitle), "Already saved");
+    snprintf(doneMsg, sizeof(doneMsg), "Skipped: already have places");
+    doneOk = true;
+    dirty = true;
+    state = ST_DONE;
+    vTaskDelete(NULL);
+    return;
+  }
   snprintf(prunMsg, sizeof(prunMsg), "Connecting WiFi...");
   drawPrun();
   if (!connectWifi()) {
@@ -838,7 +906,6 @@ static void prunTask(void *arg) {
     vTaskDelete(NULL);
     return;
   }
-  const char *tmpJson = "/map/places_tmp.json";
   bool got = false;
   for (int attempt = 0; attempt < 2 && !got && !taskStop; attempt++) {
     snprintf(prunMsg, sizeof(prunMsg), "Asking OpenStreetMap... try %d/2", attempt + 1);
@@ -868,11 +935,6 @@ static void prunTask(void *arg) {
   }
   snprintf(prunMsg, sizeof(prunMsg), "Building place list...");
   drawPrun();
-  if (!SD.exists("/map/places")) SD.mkdir("/map/places");
-  char base[72], datPath[80], idxPath[80];
-  snprintf(base, sizeof(base), "/map/places/area_%.4f_%.4f", jobLat, jobLon);
-  snprintf(datPath, sizeof(datPath), "%s.dat", base);
-  snprintf(idxPath, sizeof(idxPath), "%s.idx", base);
   uint32_t np = 0, nk = 0;
   bool built = buildPlacesFromOverpass(tmpJson, datPath, idxPath, np, nk);
   SD.remove(tmpJson);
@@ -1010,7 +1072,8 @@ static void runTask(void *arg) {
     doneOk = false;
   } else {
     snprintf(doneTitle, sizeof(doneTitle), "Finished");
-    doneMsg[0] = 0;
+    if (dlNew == 0 && dlSkip > 0) snprintf(doneMsg, sizeof(doneMsg), "Skipped: already had tiles");
+    else doneMsg[0] = 0;
     doneOk = true;
   }
   resetHttp();
@@ -1059,12 +1122,12 @@ static void drawHome() {
       d.fillTriangle(cx, y + 6, cx, y + 13, cx + 5, y + 9, C_BG);
     }
   }
-  if (!SD.exists("/map/wifi.txt")) T(8, 108, C_WARN, "No WiFi saved (press 4)");
+  if (!SD.exists("/map/wifi.txt")) T(8, 106, C_WARN, "No WiFi saved (press 4)");
   else {
     char ssid[64], pass[64], s[48];
     loadWifi(ssid, pass, sizeof(ssid));
     snprintf(s, sizeof(s), "WiFi: %.26s", ssid);
-    T(8, 108, C_CYAN, s);
+    T(8, 106, C_CYAN, s);
   }
   hintLine("; . select    Enter open");
 }
@@ -1194,8 +1257,8 @@ static void drawPrun() {
   d.drawRoundRect(6, 60, SCR_W - 12, 26, 8, C_LINE);
   T(14, 66, C_WARN, prunMsg);
   snprintf(s, sizeof(s), "%lu s elapsed", (unsigned long)((millis() - prunStartMs) / 1000));
-  T(8, 94, C_DIM, s);
-  T(8, 108, C_DIM, "Please wait. Do not turn off.");
+  T(8, 92, C_DIM, s);
+  T(8, 104, C_DIM, "Please wait. Do not turn off.");
   hintLine(jobMode == 2 ? "Tab: stop   Saves to /map/roads/" : "Tab: stop   Saves to /map/places/");
   if (drawMx) xSemaphoreGive(drawMx);
 }
@@ -1272,7 +1335,7 @@ static void drawDone() {
     T(14, 60, C_CYAN, s);
     if (doneMsg[0]) T(14, 76, doneOk ? C_DIM : C_WARN, doneMsg);
     T(14, 92, C_DIM, roads ? "Saved in /map/roads/" : "Saved in /map/places/");
-    T(8, 110, C_OK, roads ? "Restart O-NAV to route." : "Restart O-NAV: Find + Near me.");
+    T(8, 107, C_OK, roads ? "Restart O-NAV to route." : "Restart O-NAV: Find + Near me.");
     hintLine("Enter / Tab: menu");
     return;
   }
@@ -1326,8 +1389,8 @@ static void drawWifi() {
   d.fillSmoothRoundRect(6, 74, SCR_W - 12, 20, 8, C_SEL);
   d.drawRoundRect(6, 74, SCR_W - 12, 20, 8, C_LINE);
   T(14, 78, C_CYAN, "Press S or Enter: scan and pick");
-  T(8, 98, C_DIM, "Pick a network, type the password,");
-  T(8, 112, C_DIM, "press Enter. 2.4 GHz only.  T: test");
+  T(8, 96, C_DIM, "Pick a network, type the password,");
+  T(8, 107, C_DIM, "press Enter. 2.4 GHz only.  T: test");
   hintLine("Tab: menu");
 }
 

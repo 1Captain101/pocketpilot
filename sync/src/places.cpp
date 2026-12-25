@@ -434,7 +434,6 @@ void parseElement(Reader &r, St &st) {
     return;
   }
   if (have && st.nm[0] && st.ck[0]) emit(st, lat, lon);
-  if (st.full) r.err = true;  // stop early
 }
 
 int cmpEnt(const void *a, const void *b) {
@@ -495,7 +494,9 @@ bool buildPlacesFromOverpass(const char *jsonPath, const char *outDatPath, const
   jf.close();
 
   uint32_t places = st.nPlaces, keys = st.nKeys;
-  if (places == 0 || st.writeFailed || r.err || st.full) {
+  // A full list (MAX_PLACES/MAX_KEYS reached on 5-10 km areas) is a normal
+  // result: save what fits. Only a parse/write error or an empty list fails.
+  if (places == 0 || st.writeFailed || r.err) {
     st.dat.close();
     SD.remove(outDatPath);
     free(st.ents);

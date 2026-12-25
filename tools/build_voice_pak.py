@@ -84,6 +84,11 @@ NEW_CLIPS = {
     "a_rerouting_preset": "Rerouting to preset",
     "d_20": "In twenty metres.",
     "d_30": "In thirty metres.",
+    # Dec 24: "make a sharp" wording and the ten-yard step for the next turn.
+    "a_sharp_l": "Make a sharp left.",
+    "a_sharp_r": "Make a sharp right.",
+    "d_10y": "In ten yards.",
+    "d_10": "In ten metres.",
     "f_20": "for twenty metres",
     "f_30": "for thirty metres",
 }
