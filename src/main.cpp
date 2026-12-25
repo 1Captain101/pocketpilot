@@ -2062,6 +2062,11 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
 // around the two points, so fewer nodes are read from SD and the search is
 // faster. If the tight box has no connected road (e.g. a detour around a
 // river or one-way streets), it retries once with the old full box.
+// Last-resort flag: deeper splitting and relaxed dense-box checks.
+// Used only after every normal routing try failed, so hard places compute
+// longer instead of falling back to a straight line.
+static bool routeHardMode = false;
+
 static bool aStarSeg(File &f, uint32_t nCnt, double lat1, double lon1, double lat2, double lon2, std::vector<RoutePt> &out, double &outM, double snapMargin,
                      bool indexed, uint32_t nodeBase, uint32_t eBase, uint16_t gridN,
                      double gMinLat, double gMaxLat, double gMinLon, double gMaxLon) {
@@ -2081,7 +2086,7 @@ static bool aStarSeg(File &f, uint32_t nCnt, double lat1, double lon1, double la
   }
   // Too-dense box: stop before loading any node. A bigger box is even denser,
   // so the caller gets a fast 'no' and cuts the leg in smaller pieces.
-  if (indexed && rd03BoxCount(f, nCnt, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon,
+  if (!routeHardMode && indexed && rd03BoxCount(f, nCnt, gridN, gMinLat, gMaxLat, gMinLon, gMaxLon,
                               lat1, lon1, lat2, lon2, pad) > (uint32_t)routeNodeBudget() * (routeNodeBudget() < 800 ? 8u : DENSE_BOX_LIMIT)) {
     routeFailReason = "Too dense";
     return false;
@@ -2133,7 +2138,7 @@ static bool routeHiChunk(double aLat, double aLon, double bLat, double bLon, std
       sm += cm;
       continue;
     }
-    if (sg.depth >= 3 || nStk + 2 > 16) return false;
+    if (sg.depth >= (routeHardMode ? 6 : 3) || nStk + 2 > 16) return false;
     double mLat = (sg.aLat + sg.bLat) * 0.5, mLon = (sg.aLon + sg.bLon) * 0.5;
     // Push the right half first, so the left half is routed first (keeps order).
     stk[nStk++] = {mLat, mLon, sg.bLat, sg.bLon, sg.depth + 1};
@@ -2676,6 +2681,19 @@ static void calcRoute() {
     // road). Short legs already had their detailed-street tries above.
     if (!okLeg && legM > 5000.0 && legM <= 20000.0)
       okLeg = routeChunkedHi(cLat, cLon, w.lat, w.lon, sp, sm, false);
+    // Hard places (dense city, low free memory): try again with many small
+    // detailed-street pieces. This takes longer but avoids a straight line.
+    if (!okLeg && legM <= 20000.0) {
+      routeHardMode = true;
+      okLeg = routeChunkedHi(cLat, cLon, w.lat, w.lon, sp, sm, true);
+      routeHardMode = false;
+    }
+    if (!okLeg && legM <= 300000.0) {
+      routeHardMode = true;
+      okLeg = routeChunkedLo(cLat, cLon, w.lat, w.lon, sp, sm);
+      if (okLeg && legM > 5000.0) stitchHiEnds(sp, sm, cLat, cLon, w.lat, w.lon);
+      routeHardMode = false;
+    }
     // Last try for very long legs (coarse tier, Drive only, <= 1000 km).
     if (!okLeg && !triedXl && legM > 20000.0 && legM <= 1000000.0) {
       okLeg = routeChunkedXl(cLat, cLon, w.lat, w.lon, sp, sm);
