@@ -29,6 +29,15 @@ Walk, cycle, or drive with spoken turn-by-turn prompts in your pocket. The scree
 
 <p align="center"><em>Screen mockups drawn from the real O-NAV layout, labels, and colours. They are illustrations, not photographs of the device.</em></p>
 
+### The screens
+
+| | |
+|---|---|
+| ![O-NAV street map with a route and the walk heading](docs/screen-map.png) | ![O-NAV turn-by-turn direction screen: take footpath in 50 yards](docs/screen-direction.png) |
+| *Street map with the route and your heading* | *Turn-by-turn direction* |
+| ![O-NAV home menu: Explore, Near me, Go to](docs/screen-home.png) | ![O-NAV Saved and Recent list with Home, Work, Sync point, and recent places](docs/screen-saved.png) |
+| *Home menu: three keys to the city* | *Saved places and recent trips* |
+
 ### Meet O-NAV-Sync
 
 <p align="center">
@@ -90,7 +99,7 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 ## What it does
 
 - **Offline street maps** with zoom levels Z2 to Z19. A missing zoom level is filled from the parent tile, so the map is never blank.
-- **Offline place search** by English name, pinyin, or airport code.
+- **Offline place search** by name or airport code (IATA/ICAO).
 - **Near me** list for quick nearby places, plus **Home**, **Work**, saved places, and recent trips.
 - **Street routing** for short and long legs, with automatic reroute when you leave the route.
 - **Voice guidance** from a compact voice pack: distance prompts, “Continue straight for 200 yards, then turn right.”, distance updates on long legs, “In 100 yards, turn right onto the footpath.”, “Turn left. Now.”, “Turn left, then turn right.”, “Turn left, then in 10 yards, make a sharp right.”, “In 100 yards, turn left, then in half a mile, turn right.”, “Keep left at the fork.”, “Cross the road.”, Cycle path prompts (“Turn right onto the footpath.”, “Follow the path to the road.”, “Continue along the footpath.”), “Off route.”, “Rerouting.”, “Back on route.”, and ETA with the time (“Estimated arrival time” then the time). “Now” prompts follow your speed. A beep marks each turn passed, before the next prompt. At the route start the voice says the compass heading (“Head north”). Shallow turns: Walk “Keep right” (or “Keep right at the fork”), Cycle and Drive “Slight right”, with the distance in the advance prompt (“In 200 yards, slight right”). Real junctions add “at the next junction”. There is no lane data, so the voice never says “Stay in the lane”.
@@ -130,7 +139,7 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 
 ## Quick start for new users
 
-There are three files. You can download all of them from the **Releases** page, or take them from `firmware/`.
+There are four files. You can download all of them from the **Releases** page, or take them from `firmware/`.
 
 | File | What it is | Put it here |
 |---|---|---|
@@ -141,7 +150,7 @@ There are three files. You can download all of them from the **Releases** page, 
 
 **WebBurner and M5Launcher OTA:** the catalog upload cover, listing text, and check steps are in [`docs/m5burner-listing.md`](docs/m5burner-listing.md).
 
-**Install from M5Launcher OTA:** O-NAV is now in the M5Launcher OTA list as **ONAV PocketPilot**. Open **M5Launcher → OTA**, search **ONAV** (no hyphen), and install the newest version shown. O-NAV-Sync is a separate app, listed as **ONAV Sync**. Use the SD card steps below, or search **ONAV Sync** in OTA when it is listed.
+**Install from M5Launcher OTA:** O-NAV is in the M5Launcher OTA catalog as **O-NAV PocketPilot Offline Satnav**. Open **M5Launcher → OTA**, search **O-NAV** (with the hyphen) or **PocketPilot**, and install the newest version shown. O-NAV-Sync is a separate app, listed as **O-NAV Sync WiFi Map Downloader for Pocket Pilot**. Use the SD card steps below, or search **O-NAV** in OTA.
 
 **Map data is not included.** You download your own area straight to the SD card with **O-NAV-Sync**. You do not need a computer or Python for this. O-NAV does not download maps itself; Sync is the separate companion firmware that does that job.
 
@@ -152,7 +161,7 @@ There are three files. You can download all of them from the **Releases** page, 
 - An M5Stack **Cardputer ADV** with the **Cap LoRa-1262** GNSS cap.
 - A microSD card formatted as **FAT32**.
 - A **2.4 GHz WiFi** network with internet access, for the Sync download step.
-- The three files above.
+- The four files above.
 
 ### Step 1: Put `voice.pak` on the SD card
 
@@ -201,7 +210,7 @@ If you do not want to use WiFi on the Cardputer, you can build the same files on
 
 ```
 cd tools
-pip install requests pillow pypinyin babel zhconv
+pip install requests pillow babel
 python download_tiles.py --dry-run
 python download_tiles.py
 python pack_tiles.py
@@ -250,7 +259,7 @@ Put the Cardputer in a pocket or bag and let it talk to you.
 - **Dim wake** turns the screen on at low brightness about 50 m before a manoeuvre, then sleeps again shortly after you pass it.
 - **Turns ahead** are chained with the gap to the next turn: “Turn left, then in 10 yards, make a sharp right.” For a longer leg: “Turn left, then in half a mile, turn right.” Close turns (gap under 5 m) say just “then turn right”. The next turn is named up to 2 miles ahead (3 miles in Drive).
 - **After a turn** the next one is announced like a car satnav: “Continue straight for 200 yards, then turn right.”
-- **Each turn is said three times at most**: the “Continue straight … then …” line after the last turn, one advance prompt (“In 100 yards, turn right.” — 200 yd Cycle, 300 yd Drive), and the action at the turn (“Turn right. Now.”, “Keep right.”). No repeated prompts every 50 yards, and **Keep left/right** only for a real shallow fork (under 45°); tighter corners are “Turn left/right” or “Sharp left/right” from 120°.
+- **Each turn gets a few prompts at most**: the “Continue straight … then …” line after the last turn, one advance prompt (“In 100 yards, turn right.” in Walk; in Cycle and Drive it follows your speed, about 150–240 yd and 220–270 yd), and the action at the turn (“Turn right. Now.”, “Keep right.”). Cycle and Drive add one close prompt just before the turn. No repeated prompts every 50 yards, and **Keep left/right** only for a real shallow fork (under 45°, or 50° on a path split); tighter corners are “Turn left/right” or “Sharp left/right” from 120°, and a U-turn from 150°.
 - **Short walking legs** never say a wrong distance. A turn 15 m away is just “Turn right. Now.”
 - **Path entry** is announced even when the gap is straight ahead: “Take the footpath. Now.”
 - **Road crossing** gets its own warning: “Cross the road.”
@@ -342,7 +351,7 @@ To rebuild the voice pack, see `tools/build_voice_pak.py`. It uses Piper with th
 |---|---|
 | `src/` | Firmware source: map, search, routing, navigation, voice, motion, UI |
 | `sync/` | Companion O-NAV-Sync firmware |
-| `firmware/` | Ready-to-flash `O-NAV.bin`, `O-NAV-Sync.bin`, and `voice.pak` |
+| `firmware/` | Ready-to-flash `O-NAV.bin`, `O-NAV-Sync.bin`, merged images, and `voice.pak` |
 | `tools/` | Map tile, place, road, and voice pack builders |
 | `lib/` | Local M5Cardputer keyboard fix |
 

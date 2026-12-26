@@ -126,7 +126,7 @@ If the O-NAV or O-NAV-Sync entry is already public from an earlier version, add 
 Send the entry link to the project owner. When it is live, check LauncherHub:
 
 ```
-curl "https://api.launcherhub.net/firmwares?category=cardputer-adv&q=ONAV"
+curl "https://api.launcherhub.net/firmwares?category=cardputer-adv&q=O-NAV"
 ```
 
 WebBurner entries do not always appear in LauncherHub by themselves. If O-NAV is missing after 24 hours, open an issue at https://github.com/bmorcelli/Launcher/issues with this text:
