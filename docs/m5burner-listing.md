@@ -15,10 +15,10 @@ All files are in the Linux root folder `/` and on the release page.
 | Poster | `/poster-6-device-map.jpg` | Optional gallery or promo image. A rendered Cardputer ADV body with a real O-NAV screen. Label it as a mockup. 1600×2400, 393 KB. |
 
 Download links:
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.1/O-NAV-merged.bin
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.1/m5burner-cover.png
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.1/screen-collage.png
-- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.1/poster-6-device-map.jpg
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/O-NAV-merged.bin
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/m5burner-cover.png
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/screen-collage.png
+- https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/poster-6-device-map.jpg
 
 ## 2. Open the upload form
 
@@ -44,9 +44,18 @@ Pick **Cardputer-Adv** only. Do not pick the original Cardputer.
 ```markdown
 O-NAVIGATION — PocketPilot turns an M5Stack Cardputer ADV into a complete offline GPS navigator that talks you through the walk. No phone, no mobile data, no cloud.
 
-**v1.1.1 is the latest update.** Walks stay on footways, hard places still get a route, the Help screen is cleaner, missing map data points to O-NAV Sync, and presets are easier to save, rename, and use in Sync.
+**v1.1.2 is the latest update. Faster. Sharper. More accurate.** The route engine now finds the way quicker, cuts out odd detours, and reads the real streets better. Walk, Cycle and Drive all get a cleaner line and guidance that agrees with the map.
 
-**New and improved in v1.1.1**
+**New and improved in v1.1.2**
+- **Faster routes that make sense.** A smarter route search finds the best way sooner, and tighter street choices remove long detours in Walk, Cycle and Drive.
+- **More accurate on the ground.** The router now reads road crossings and footpath forks properly. It spots a road that truly crosses your path, ignores side-road mouths, and keeps you on the right side of the street.
+- **"Take the middle footpath."** At a path fork with a path on each side, O-NAV names the middle path instead of guessing left or right.
+- **Guidance that stays glued to the map.** Crossings and the turns just after them are chained together. The voice, arrow and screen agree. No wrong-side turn at a crossing.
+- **Smoother walking routes.** Footways and paths are still preferred, but not at the cost of a long way round. The route stays direct and follows the way you would walk.
+- **Refreshed voice pack (223 clips).** A new clip names the middle footpath, and the spoken prompts stay in step with the screen.
+- **Routing fixes under the hood.** Cleaner route joins, fresh road-class data on every search, and a better class check on cleanup. Fewer strange corners, more trust in every turn.
+
+**Also included from v1.1.1**
 - **Walk routes stay on pavements and footways.** Footways and paths are preferred over road centres in Walk mode, and dead-end islands at junctions no longer cause false fork prompts.
 - **Hard places still route.** When a place is hard to route, a last-resort pass tries deeper splits and looser checks, so you get a real route instead of a straight line.
 - **Cleaner Help screen (H):** keys and actions use two colours, **S** for search is listed, and the old **G** Home shortcut is gone because the **Go** button already routes Home.
@@ -93,7 +102,7 @@ Map data is not included. O-NAV-Sync downloads only the area you choose. O-NAV d
 
 **Version**
 ```
-v1.1.1
+v1.1.2
 ```
 
 **Project Link**
@@ -103,7 +112,7 @@ https://github.com/1Captain101/pocketpilot
 
 **Version description**
 ```
-Version 1.1.1: walks stay on footways, hard places still get a real route, cleaner help screen, clearer Sync hints when map data is missing, better presets (P + 1-9 quick save, rename on the Saved page, save over a preset to change it), Go button routes say the preset number, and presets work in O-NAV Sync.
+Version 1.1.2: faster, sharper, more accurate routing. Smarter crossings and footpath forks, the middle footpath called out by name, cleaner turns, smoother walking routes, and a refreshed 223-clip voice pack.
 ```
 
 **Firmware package**
@@ -119,7 +128,7 @@ Then click **Upload**. The entry will show **Pending** until M5Stack approves it
 
 ## 4. If an entry already exists
 
-If the O-NAV or O-NAV-Sync entry is already public from an earlier version, add a new version to it: open your account menu, then **Developer → My firmware**, open the entry, and add version `v1.1.1` with the new `O-NAV-merged.bin` (or `O-NAV-Sync-merged.bin`) and the same cover and description.
+If the O-NAV or O-NAV-Sync entry is already public from an earlier version, add a new version to it: open your account menu, then **Developer → My firmware**, open the entry, and add version `v1.1.2` with the new `O-NAV-merged.bin` (or `O-NAV-Sync-merged.bin`) and the same cover and description.
 
 ## 5. After upload
 
@@ -154,8 +163,8 @@ WebBurner entries hold one app each. O-NAV-Sync is a separate app, so make a new
 
 | File | Root path | Download link |
 |---|---|---|
-| Firmware package | `/O-NAV-Sync-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.1/O-NAV-Sync-merged.bin |
-| Cover image | `/m5burner-cover-sync.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.1/m5burner-cover-sync.png |
+| Firmware package | `/O-NAV-Sync-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/O-NAV-Sync-merged.bin |
+| Cover image | `/m5burner-cover-sync.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/m5burner-cover-sync.png |
 
 ## Fields
 

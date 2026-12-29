@@ -985,24 +985,23 @@ static inline float edgeCostM(uint16_t flags, uint16_t distM, int mode) {
   int cls = roadClass(flags);
   if (cls == 0) return c;
   if (mode == 2) {                                  // drive: small push off local streets
-    if (cls == 3) return c * 1.15f;
+    if (cls == 3) return c * 1.05f;
     return c;
   }
-  // Walk: use footways/paths (class 5) and pedestrian streets (class 4) first.
-  // A road edge is much more expensive, so the walker stays on the pavement
-  // beside a road when one is mapped, and uses the road only when no footway
-  // exists. Cycle keeps the old small path penalty.
+  // Walk: prefer footways/paths (class 5) and pedestrian streets (class 4),
+  // but keep the road penalty small so the route stays direct. A big penalty
+  // (2x / 1.7x) made the walker take long detours just to stay on a path.
   if (mode == 0) {
     if (cls == 5) return c;
-    if (cls == 4) return c * 1.05f;
-    if (cls == 2) return c * 2.0f;
-    if (cls == 3) return c * 1.7f;
+    if (cls == 4) return c;
+    if (cls == 2) return c * 1.10f;
+    if (cls == 3) return c * 1.05f;
     return c;
   }
   // Cycle: prefer streets over park paths and pedestrian walkways.
   if (mode == 1) {
-    if (cls == 5) return c * 1.10f;
-    if (cls == 4) return c * 1.30f;
+    if (cls == 5) return c * 1.03f;
+    if (cls == 4) return c * 1.05f;
     return c;
   }
   return c;
@@ -1150,6 +1149,10 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
   // Road class of the edge into each search node (forward half, then backward
   // half for drive). Used for per-road-class car ETA speed. 2 x 3000 bytes.
   static uint8_t g_cls[6002];
+  // Clear the class array at the start of every search. Seeds do not have an
+  // incoming road edge, so their class must be 0 (unknown), not a class left
+  // by a previous search on another road.
+  memset(g_cls, 0, sizeof(g_cls));
   // Walk ignores one-way bits, so its forward graph has both directions and it
   // needs NO reverse table. Cycle and Drive follow one-way roads, so they need
   // a reverse table for the backward search.
@@ -1533,20 +1536,35 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       // angle window can look across it to the real road geometry.
       // ahead[] holds the next route nodes (ahead[0] is the next one), so the
       // loop test can stop when the other way reaches the route again.
-      auto nodeXing = [&](int li, int prevN, int nextN, const int *ahead, int aheadN) -> uint8_t {
+      auto nodeXing = [&](int li, int prevN, int nextN, const int *ahead, int aheadN,
+                          int inCls, int outCls) -> uint8_t {
         if (locNodes[li].edgeCnt <= 2) return 0;
         int road = 0;
-        bool hasMain = false;
+        bool hasMain = false, hasRoad = false;
         uint16_t ecnt = locNodes[li].edgeCnt, done = 0;
         RoadEdge xeb[16];
         bool split = false, island = false;
+        bool roadL = false, roadR = false;  // road edges on both sides of the route
         double inx = 0.0, iny = 0.0, inl = 0.0;
         if (prevN >= 0) {
           inx = (locNodes[li].lon - locNodes[prevN].lon) * cosMid;
           iny = locNodes[li].lat - locNodes[prevN].lat;
           inl = sqrt(inx * inx + iny * iny);
         }
-        while (done < ecnt && !(road >= 3 && (hasMain || etaMode != 0))) {
+        // Direction of the route leaving this node (the first route node at
+        // least 8 m ahead, or the last one). Used to tell whether another
+        // footpath leaves on the left or the right of the way the route goes
+        // ("take the middle footpath" at a fork with a path on each side).
+        double outx = 0.0, outy = 0.0, outl = 0.0;
+        for (int a = 0; a < aheadN; a++) {
+          int nn = ahead[a];
+          double ox = (locNodes[nn].lon - locNodes[li].lon) * cosMid;
+          double oy = locNodes[nn].lat - locNodes[li].lat;
+          double ol = sqrt(ox * ox + oy * oy);
+          if (ol >= 8.0 || a == aheadN - 1) { outx = ox; outy = oy; outl = ol; break; }
+        }
+        bool pathL = false, pathR = false;
+        while (done < ecnt && !(road >= 3 && etaMode == 2)) {
           uint16_t ec = loadChunk(li, done, xeb);
           if (!ec) break;
           done += ec;
@@ -1617,23 +1635,68 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
                 }
               }
             }
+            // Footpath on the left or right of the way the route leaves this
+            // node: at a path fork with branches on both sides the route is
+            // the middle footpath. A walk from a street into a path fork
+            // also counts (inCls 1..3, outCls 4/5).
+            if ((cls == 4 || cls == 5) && inCls >= 1 && outCls >= 4 && outl > 1e-9 &&
+                !(fl & 0x100) && edgeAllowed(fl, etaMode)) {
+              int nn = findLocal(xeb[k].to);
+              if (nn >= 0 && nn != prevN && nn != nextN) {
+                double vx = (locNodes[nn].lon - locNodes[li].lon) * cosMid;
+                double vy = locNodes[nn].lat - locNodes[li].lat;
+                double vl = sqrt(vx * vx + vy * vy);
+                if (vl > 1e-9 && (outx * vx + outy * vy) / (outl * vl) > 0.17) {
+                  double cr2 = (outx * vy - outy * vx) / (outl * vl);
+                  if (cr2 > 0.12) pathL = true;
+                  else if (cr2 < -0.12) pathR = true;
+                }
+              }
+            }
             if (cls < 1 || cls > 3) continue;
+            // Crossing geometry: a road that crosses the route has its edges
+            // on BOTH sides of the route line. A road on one side only (a
+            // side street mouth, a driveway, a street running beside the
+            // pavement) is not a crossing.
+            if (cls == 2 || cls == 3) {
+              int nn = findLocal(xeb[k].to);
+              if (nn >= 0 && inl > 1e-9 && nn != prevN && nn != nextN) {
+                double ox = (locNodes[nn].lon - locNodes[li].lon) * cosMid;
+                double oy = locNodes[nn].lat - locNodes[li].lat;
+                double ol = sqrt(ox * ox + oy * oy);
+                if (ol > 1e-9) {
+                  double cr = (inx * oy - iny * ox) / (inl * ol);
+                  if (cr > 0.05) roadL = true;
+                  else if (cr < -0.05) roadR = true;
+                }
+              }
+            }
             // Count streets at a junction by class, not by travel direction:
             // a one-way street is still a road at the junction.
             if (etaMode == 2) { if (fl & 0x200) continue; }
             else if (cls == 1) continue;
             if (cls == 2) hasMain = true;
+            if (cls >= 2) hasRoad = true;
             road++;
           }
         }
         uint8_t v = road >= 3 ? 2 : 1;
-        // A main-road edge plus a continuing walk/cycle network can be a
-        // crossing even at a 3-edge node (for example a path continuing from
-        // the road junction). The voice check below filters out turns onto the
-        // main road by checking the route's incoming and outgoing classes.
-        if (etaMode <= 1 && hasMain && ecnt >= 3) v |= 4;
+        // A road that passes through a path node can be a crossing. Count both
+        // main roads and residential/local streets (class 2 and 3): a walker
+        // still crosses local streets. The road must lie on both sides of the
+        // route (geometry), so a side road mouth or a road beside the pavement
+        // is not a crossing. A route on a path (class 4/5) across any road is
+        // a crossing; a route that stays on a local street (class 3) across a
+        // main road is also a crossing.
+        bool geomCross = roadL && roadR;
+        bool pathCross = inCls >= 4 && outCls >= 4;
+        bool roadCross = hasMain && inCls == 3 && outCls == 3;
+        if (etaMode <= 1 && hasRoad && road >= 2 && ecnt >= 3 && geomCross &&
+            (pathCross || roadCross)) v |= 4;
         if (split) v |= 8;
         else if (island) v |= 0x10;
+        if (pathL) v |= 0x20;
+        if (pathR) v |= 0x40;
         return v;
       };
       // Long coarse-tier Drive legs may still try a forward-only search first.
@@ -1650,7 +1713,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           double dy = (locNodes[node].lat - tLat) * DEG_M;
           return (float)sqrt(dx * dx + dy * dy);
         };
-        float fHw = longFwd ? 1.20f : 1.0f;  // coarse long roads: a little greedy
+        float fHw = longFwd ? 1.05f : 1.0f;  // coarse long roads: a little greedy
         auto fKey = [&](int node) -> float { return (float)locG[node] + fHw * fDist(node, gLat, gLon); };
         auto fTurn = [&](int prev, int u, int next) -> float {
           if (prev < 0 || next < 0) return 0.0f;
@@ -1660,7 +1723,7 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           if (al <= 1e-9 || bl <= 1e-9) return 0.0f;
           double cs = (ax * bx + ay * by) / (al * bl);
           if (cs >= 0.866) return 0.0f;
-          return 30.0f * (float)((1.0 - cs) * 0.5);
+          return 15.0f * (float)((1.0 - cs) * 0.5);
         };
         auto fSwap = [&](int a, int b) {
           int16_t t = locHeap[a]; locHeap[a] = locHeap[b]; locHeap[b] = t;
@@ -1728,7 +1791,9 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
             int nextN = (i > 0) ? (int)g_pathBuf[i - 1] : -1;
             int ahead[10]; int an = 0;
             for (int q = i - 1; q >= 0 && an < 10; q--) ahead[an++] = (int)g_pathBuf[q];
-            out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon, nodeXing(g_pathBuf[i], prevN, nextN, ahead, an), c});
+            out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon,
+                           nodeXing(g_pathBuf[i], prevN, nextN, ahead, an, (int)c,
+                                    (i > 0) ? (int)g_cls[g_pathBuf[i - 1]] : 0), c});
           }
           uint8_t lastCls = pCnt > 0 ? g_cls[g_pathBuf[0]] : 0;
           out.push_back({(float)gLat, (float)gLon, 0, lastCls});
@@ -1811,10 +1876,20 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
       // Heap position also holds the node state: -1 = new, -2 = closed,
       // 0.. = open. This saves two byte arrays (one per search side).
       int hSize[2] = {0, 0};
-      // Heaps are ordered by path cost so the stopping bound uses the true
-      // minimum unsettled cost from each side.
+      // A* heuristic: straight-line distance to the other end of the leg.
+      // Edge cost is never less than its length, so this lower bound is
+      // admissible. Key by g + h and stop when both open frontiers reach the
+      // best meet cost, so far fewer nodes are expanded and the route stays
+      // exact. The 0.95 factor keeps it safe after uint16 cost rounding.
+      auto hVal = [&](int s, int node) -> float {
+        const double DEG_M = 111195.0;
+        double dx = (locNodes[node].lon - (s == 0 ? lon2 : lon1)) * cosMid;
+        double dy = locNodes[node].lat - (s == 0 ? lat2 : lat1);
+        return 0.95f * (float)sqrt(dx * dx + dy * dy) * (float)DEG_M;
+      };
+      // Heaps are ordered by A* key (path cost + lower-bound distance).
       auto keyVal = [&](int s, int node) -> float {
-        return (float)gArr[s][node];
+        return (float)gArr[s][node] + hVal(s, node);
       };
       auto hSwap = [&](int s, int a, int b) {
         int16_t *hp = heapArr[s], *ps = posArr[s];
@@ -1861,11 +1936,12 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         posArr[s][v] = -1;
         hPushNew(s, v);
       };
-      // Keep a small continuity preference for parallel road and footpath
-      // lines. The former 15 m penalty could outweigh a short direct route;
-      // 4 m only breaks close ties without inviting large loops.
+      // Stop a walk route from hopping between a road and the parallel
+      // footpath line. 10 m is enough to remove short road/pavement jumps
+      // and back without forcing a long detour: a real one-time change of
+      // surface still costs less than walking around the block.
       auto classSwitchM = [&](int inCls, int outCls) -> float {
-        return (etaMode == 0 && ((inCls == 5) != (outCls == 5))) ? 4.0f : 0.0f;
+        return (etaMode == 0 && ((inCls == 5) != (outCls == 5))) ? 10.0f : 0.0f;
       };
       // Pass 1 starts the forward side from every node within 150 m (detailed
       // streets), but seeds the backward side from the same goal nodes as
@@ -1941,12 +2017,12 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
         int iter = 0;
         while (hSize[0] > 0 || hSize[1] > 0) {
           if (meetCost < 1e29f) {
-            // f-scores are useful for choosing the next side, but their sum
-            // is not a valid stopping bound when the heuristic is weighted.
-            // Use the smallest unsettled g from each side instead.
-            float gf = hSize[0] > 0 ? (float)gArr[0][heapArr[0][0]] : 1e30f;
-            float gb = hSize[1] > 0 ? (float)gArr[1][heapArr[1][0]] : 1e30f;
-            if (gf + gb >= meetCost) break;
+            // A* keys are lower bounds on any path through each open node.
+            // When both open frontiers reach the best meet cost, no shorter
+            // path exists.
+            float tf = hSize[0] > 0 ? keyVal(0, heapArr[0][0]) : 1e30f;
+            float tb = hSize[1] > 0 ? keyVal(1, heapArr[1][0]) : 1e30f;
+            if (tf >= meetCost && tb >= meetCost) break;
           }
           int s;
           if (hSize[0] == 0) s = 1;
@@ -2044,18 +2120,22 @@ static bool aStarSegBox(File &f, uint32_t nCnt, double lat1, double lon1, double
           for (int q = i - 1; q >= 0 && an < 10; q--) ahead[an++] = (int)g_pathBuf[q];
           int bq = (int)locParentB[meetNode];
           while (bq >= 0 && an < 10) { ahead[an++] = bq; bq = (int)locParentB[bq]; }
+          int outC = (i > 0) ? (int)g_cls[g_pathBuf[i - 1]]
+                             : ((locParentB[meetNode] >= 0) ? (int)g_cls[nLoc + meetNode] : 0);
           out.push_back({locNodes[g_pathBuf[i]].lat, locNodes[g_pathBuf[i]].lon,
-                         nodeXing(g_pathBuf[i], prevN, nextN, ahead, an), g_cls[g_pathBuf[i]]});
+                         nodeXing(g_pathBuf[i], prevN, nextN, ahead, an, (int)g_cls[g_pathBuf[i]], outC),
+                         g_cls[g_pathBuf[i]]});
         }
         int lastB = meetNode;
         cur = locParentB[meetNode];
         int bCnt = 0;
         while (cur >= 0 && bCnt < 2048) {
-          uint8_t bc = g_cls[nLoc + cur];
+          uint8_t bc = g_cls[nLoc + lastB];
           int nextB = locParentB[cur];
           int ahead[10]; int an = 0;
           for (int bq = nextB; bq >= 0 && an < 10; bq = (int)locParentB[bq]) ahead[an++] = bq;
-          out.push_back({locNodes[cur].lat, locNodes[cur].lon, nodeXing(cur, lastB, nextB, ahead, an), bc});
+          out.push_back({locNodes[cur].lat, locNodes[cur].lon,
+                         nodeXing(cur, lastB, nextB, ahead, an, (int)bc, (int)g_cls[nLoc + cur]), bc});
           lastB = cur; cur = nextB; bCnt++;
         }
         // Add the snapped goal point only when the goal segment was reached.
@@ -2164,7 +2244,11 @@ static bool routeHiChunk(double aLat, double aLon, double bLat, double bLon, std
     double cm = 0;
     double sLat = sg.aLat, sLon = sg.aLon;
     // Start on the road where the last piece ended, so the pieces join.
-    if (!sp.empty() && geo::distM(sp.back().lat, sp.back().lon, sLat, sLon) <= 300.0) {
+    // The cut midpoint can be farther than 300 m from that point (the hi
+    // snap margin is 450 m), so do not bound the distance here. Same rule
+    // as routeLoChunk: a bound lets the right half snap to another street
+    // and the map draws a straight line between the halves.
+    if (!sp.empty()) {
       sLat = sp.back().lat; sLon = sp.back().lon;
     }
     if (tryRouteFile("/map/roads/roads_hi.bin", "/map/roads_hi.bin", "/map/roads.bin", 8000.0, sLat, sLon, sg.bLat, sg.bLon, cp, cm)) {
@@ -2358,7 +2442,12 @@ static bool despikeRoute(std::vector<RoutePt> &p) {
         d += geo::distM(p[j - 1].lat, p[j - 1].lon, p[j].lat, p[j].lon);
         if (d < 12.0) continue;
         if (geo::distM(p[i].lat, p[i].lon, p[j].lat, p[j].lon) < 8.0) {
+          // The point after the cut now follows p[i] directly. If the spike
+          // ended on another road class than p[i], the old class of that
+          // point describes the spike road, not the new incoming edge.
+          bool diffCls = p[i].cls != p[j].cls && p[i].cls != 0;
           p.erase(p.begin() + (i + 1), p.begin() + (j + 1));
+          if (diffCls && i + 1 < p.size()) p[i + 1].cls = p[i].cls;
           cut = true; changed = true;
           break;
         }
@@ -4516,7 +4605,7 @@ static void drawSettingsView() {
 
 enum { NAV_NONE = 0, NAV_STRAIGHT, NAV_SLIGHT_L, NAV_SLIGHT_R, NAV_LEFT, NAV_RIGHT, NAV_SHARP_L, NAV_SHARP_R, NAV_UTURN, NAV_ARRIVE };
 // Extra context for walk prompts (path entry, path exit, path fork, road crossing).
-enum { CTX_NONE = 0, CTX_ENTER_PATH, CTX_TO_ROAD, CTX_FORK, CTX_CROSS, CTX_SLIGHT };
+enum { CTX_NONE = 0, CTX_ENTER_PATH, CTX_TO_ROAD, CTX_FORK, CTX_CROSS, CTX_SLIGHT, CTX_MID };
 struct NavResult { int kind; double turnM, remainM, totalM; int turnId; int nextKind; double nextM; int nextId; bool junction; int etaMin; bool enterPath; uint8_t ctx; bool onPath; uint8_t nextCtx; int straightJunctionId; double straightJunctionM; };
 // How close to a junction before saying NOW. Keep a modest lead at high
 // driving speed: the old 45 m cap could say "now" about 50 yards early.
@@ -4564,6 +4653,26 @@ static double distToRouteM(double lat, double lon) {
     if (ahead > 80.0 && geo::distM(lat, lon, activeRoute[i + 1].lat, activeRoute[i + 1].lon) > 80.0) break;
   }
   return best;
+}
+
+// A turn just before a road crossing (30 m or less) is only the angle onto
+// the kerb. It is often the wrong side. Drop it here so the screen text,
+// the arrow and the voice all show the crossing.
+static void collapseTurnBeforeCross(NavResult &res) {
+  if (res.kind == NAV_NONE || res.kind == NAV_STRAIGHT || res.kind == NAV_ARRIVE) return;
+  if (res.ctx == CTX_CROSS) return;
+  if (res.nextKind == NAV_STRAIGHT && res.nextCtx == CTX_CROSS && res.nextM <= 30.0) {
+    res.turnM += res.nextM;
+    res.turnId = res.nextId;
+    res.kind = NAV_STRAIGHT;
+    res.ctx = CTX_CROSS;
+    res.enterPath = false;
+    res.junction = false;
+    res.nextKind = NAV_NONE;
+    res.nextM = 0.0;
+    res.nextId = -1;
+    res.nextCtx = CTX_NONE;
+  }
 }
 
 static NavResult computeNav(double curLat, double curLon, bool haveCur) {
@@ -5006,19 +5115,56 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
       int kn = turnAt(turnNode, turnNode);
       if (kn != NAV_NONE) k = kn;
     }
-    // Walk or Cycle straight across a main road (class 2) at a crossing node.
-    // Only a straight move across is called "Cross the road". A left or right
-    // turn at such a node is a normal turn, not a crossing: the turn word is
-    // what the user must follow. (The old code replaced a real left turn with
-    // "Cross the road" and named the turn too early.)
+    // A path fork with another footpath on the left and on the right of the
+    // way the route carries on: the route takes the middle footpath. Say so
+    // instead of "turn left" / "keep left at the fork".
+    auto midPair = [&](int a, int b) -> int {
+      for (int q = a; q <= b; q++) if ((activeRoute[q].xing & 0x60) == 0x60) return q;
+      for (int i = a; i <= b; i++) {
+        uint8_t xi = activeRoute[i].xing & 0x60;
+        if (!xi) continue;
+        double dd = 0.0;
+        for (int k2 = i + 1; k2 <= b; k2++) {
+          dd += geo::distM(activeRoute[k2 - 1].lat, activeRoute[k2 - 1].lon,
+                           activeRoute[k2].lat, activeRoute[k2].lon);
+          if (dd > 10.0) break;
+          uint8_t xk = activeRoute[k2].xing & 0x60;
+          if (!xk) continue;
+          if (((xi & 0x20) && (xk & 0x40)) || ((xi & 0x40) && (xk & 0x20))) return i;
+        }
+      }
+      return -1;
+    };
+    bool midFork = false;
+    int midP = -1;
+    if (etaMode <= 1 && inCls >= 1 && outCls >= 4 && j > 0 && j2 + 1 < n) {
+      midP = midPair(j, j2);
+      if (midP >= 0) {
+        double fb1 = navBearing(activeRoute[j - 1].lat, activeRoute[j - 1].lon, activeRoute[j].lat, activeRoute[j].lon);
+        double fb2 = navBearing(activeRoute[j2].lat, activeRoute[j2].lon, activeRoute[j2 + 1].lat, activeRoute[j2 + 1].lon);
+        double fdd = fb2 - fb1;
+        while (fdd > 180) fdd -= 360;
+        while (fdd < -180) fdd += 360;
+        if (fabs(fdd) <= 60.0) midFork = true;
+      }
+    }
+    // Walk or Cycle straight across a road at a crossing node. The route
+    // arrives on a path/pedestrian street and leaves on one (class 4/5), so
+    // any angle across the road is still a crossing. A left/right angle at the
+    // crossing is chained after it ("Cross the road, then turn right").
     int crossNode = -1;
     for (int q = j; q <= j2; q++) if (activeRoute[q].xing & 4) { crossNode = q; break; }
-    bool crossHere = (etaMode <= 1 && crossNode >= 0 && k == NAV_NONE &&
-                      inCls != 2 && outCls != 2 && inCls > 0 && outCls > 0);
+    bool crossHere = (etaMode <= 1 && crossNode >= 0 &&
+                      activeRoute[crossNode].cls > 0 &&
+                      (crossNode + 1 < n ? activeRoute[crossNode + 1].cls : 0) > 0 &&
+                      ((activeRoute[crossNode].cls >= 4 &&
+                        (crossNode + 1 < n ? activeRoute[crossNode + 1].cls : 0) >= 4) ||
+                       (activeRoute[crossNode].cls == 3 &&
+                        (crossNode + 1 < n ? activeRoute[crossNode + 1].cls : 0) == 3)));
     // Remember real intersections where the route carries on with the same
     // road and no manoeuvre is needed. Voice guidance can reassure the user
     // close to the junction without treating ordinary bends as decisions.
-    if (k == NAV_NONE && !crossHere && (xj & 3) >= 2 && inCls == outCls && j > 0 && j2 + 1 < n) {
+    if (k == NAV_NONE && !crossHere && !midFork && (xj & 3) >= 2 && inCls == outCls && j > 0 && j2 + 1 < n) {
       double before = navBearing(activeRoute[j - 1].lat, activeRoute[j - 1].lon,
                                  activeRoute[j].lat, activeRoute[j].lon);
       double after = navBearing(activeRoute[j2].lat, activeRoute[j2].lon,
@@ -5035,20 +5181,46 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
     // a street. This catches an entrance that is straight ahead (no bearing
     // change), so an obscure park or estate cut-through still gets a cue.
     uint8_t straightCtx = CTX_NONE;
-    if (etaMode <= 1 && k == NAV_NONE && !crossHere) {
+    if (midFork) {
+      k = NAV_NONE;
+      turnNode = midP;
+      turnS = s;
+      for (int q = j; q < midP; q++)
+        turnS += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+      straightCtx = CTX_MID;
+    } else if (etaMode <= 1 && k == NAV_NONE && !crossHere) {
       if (inCls >= 2 && inCls != 5 && outCls == 5) straightCtx = CTX_ENTER_PATH;
       else if (inCls == 5 && outCls > 0 && outCls != 5) straightCtx = CTX_TO_ROAD;
     }
     bool ctxManoeuvre = crossHere || straightCtx != CTX_NONE;
+    int crossNext = NAV_NONE;
+    int preTurnNode = -1;
+    double preTurnS = 0.0, crossS = s;
     if (crossHere && crossNode >= 0) {
-      turnNode = crossNode;
-      turnS = s;
+      crossS = s;
       for (int q = j; q < crossNode; q++)
-        turnS += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+        crossS += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
+      // A real turn at an earlier node of the same junction cluster comes
+      // before the crossing: say "Turn left, then cross the road".
+      if (turnNode < crossNode && k != NAV_NONE && !isKeepKind(k)) {
+        preTurnNode = turnNode; preTurnS = turnS;
+      }
+      // A turn just before a crossing (30 m or less) is only the angle onto
+      // the kerb. It is often the wrong side. Drop it here so screen text,
+      // arrow and voice all show the crossing.
+      bool dropPreTurn = (preTurnNode >= 0 && crossS - preTurnS <= 30.0);
+      if (dropPreTurn) preTurnNode = -1;
+      int kc = turnAt(crossNode, crossNode);
+      if (preTurnNode < 0) k = dropPreTurn ? kc : (kc != NAV_NONE ? kc : k);
+      if (preTurnNode < 0) {
+        turnNode = crossNode;
+        turnS = crossS;
+        if (k != NAV_NONE && !isKeepKind(k)) crossNext = k;
+      }
     }
     if (k != NAV_NONE || ctxManoeuvre) {
       uint8_t ctx = CTX_NONE;
-      if (crossHere) ctx = CTX_CROSS;
+      if (crossHere && preTurnNode < 0) ctx = CTX_CROSS;
       else if (straightCtx != CTX_NONE) ctx = straightCtx;
       else if (inCls >= 2 && inCls != 5 && outCls == 5) ctx = CTX_ENTER_PATH;
       else if (inCls == 5 && outCls > 0 && outCls != 5) ctx = CTX_TO_ROAD;
@@ -5064,7 +5236,7 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
         uint8_t xf = activeRoute[turnNode].xing ? activeRoute[turnNode].xing : xj;
         ctx = (((xf & 11) < 2) && !pf) ? CTX_SLIGHT : CTX_FORK;
       }
-      int kk = (crossHere || straightCtx != CTX_NONE) ? NAV_STRAIGHT : k;
+      int kk = ((crossHere && preTurnNode < 0) || straightCtx != CTX_NONE) ? NAV_STRAIGHT : k;
       if (res.kind == NAV_NONE) {
         int bk = -1, bkind = NAV_NONE; double bToJ = 0.0;
         if (!crossHere && xj && leadBend(turnNode, k, bk, bkind, bToJ) &&
@@ -5074,12 +5246,23 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
           res.nextKind = k; res.nextM = bToJ; res.nextId = turnNode;
           return res;
         }
-        res.kind = kk; res.turnM = turnS - sCur; res.turnId = turnNode; sFirst = turnS;
+        int useTurnNode = (preTurnNode >= 0) ? preTurnNode : turnNode;
+        double useTurnS = (preTurnNode >= 0) ? preTurnS : turnS;
+        res.kind = kk; res.turnM = useTurnS - sCur; res.turnId = useTurnNode; sFirst = useTurnS;
         res.junction = false; res.ctx = ctx;
         res.enterPath = (ctx == CTX_ENTER_PATH);
+        if (preTurnNode >= 0) {
+          // Turn first, then cross the road a few metres later.
+          res.nextKind = NAV_STRAIGHT; res.nextM = crossS - preTurnS; res.nextId = crossNode; res.nextCtx = CTX_CROSS;
+        } else if (crossNext != NAV_NONE) {
+          res.nextKind = crossNext; res.nextM = 1.0; res.nextId = turnNode; res.nextCtx = CTX_NONE;
+        }
         for (int q = j; q <= j2; q++) if ((activeRoute[q].xing & 3) >= 2) { res.junction = true; break; }
       } else {
-        res.nextKind = kk; res.nextM = turnS - sFirst; res.nextId = turnNode;
+        int useTurnNode = (preTurnNode >= 0) ? preTurnNode : turnNode;
+        double useTurnS = (preTurnNode >= 0) ? preTurnS : turnS;
+        res.nextKind = kk; res.nextM = useTurnS - sFirst; res.nextId = useTurnNode; res.nextCtx = ctx;
+        collapseTurnBeforeCross(res);
         return res;
       }
     }
@@ -5090,7 +5273,10 @@ static NavResult computeNav(double curLat, double curLon, bool haveCur) {
       s += geo::distM(activeRoute[q].lat, activeRoute[q].lon, activeRoute[q + 1].lat, activeRoute[q + 1].lon);
     j = jEnd;
   }
-  if (res.kind != NAV_NONE) return res;
+  if (res.kind != NAV_NONE) {
+    collapseTurnBeforeCross(res);
+    return res;
+  }
   // Walk: "Arrived" means the destination itself, not the end of the snapped
   // road line. When an off-road stop (a square, park, or a path with no link
   // to the road graph) leaves a gap, keep guiding by the direct distance to
@@ -5144,6 +5330,12 @@ static const char *navShortName(int kind) {
     case NAV_ARRIVE: return "Arrive";
     default: return "Straight";
   }
+}
+// Name of the move after the next one, with its crossing/fork context.
+static const char *navNextName(const NavResult &nav) {
+  if (nav.nextKind == NAV_STRAIGHT && nav.nextCtx == CTX_CROSS) return "Cross";
+  if (nav.nextKind == NAV_STRAIGHT && nav.nextCtx == CTX_MID) return "Mid path";
+  return navShortName(nav.nextKind);
 }
 
 static void drawTurnIcon(int cx, int cy, int kind, uint16_t col) {
@@ -6131,6 +6323,7 @@ static void voiceTick(const NavResult &nav) {
     if (nav.ctx == CTX_ENTER_PATH) act = voiceHasClip("c_footpath") ? "c_footpath" : "a_straight";
     else if (nav.ctx == CTX_TO_ROAD) act = voiceHasClip("c_to_road") ? "c_to_road" : "a_straight";
     else if (nav.ctx == CTX_CROSS) act = voiceHasClip("c_cross") ? "c_cross" : "a_straight";
+    else if (nav.ctx == CTX_MID) act = voiceHasClip("c_midpath") ? "c_midpath" : (voiceHasClip("c_footpath") ? "c_footpath" : "a_straight");
     else act = "a_straight";
   } else act = voiceActionClip(kind, nav.ctx);
   if (!act) return;
@@ -6185,11 +6378,20 @@ static void voiceTick(const NavResult &nav) {
   const char *act2 = nullptr;
   const char *thenClips[3] = {nullptr, nullptr, nullptr};
   int thenN = 0;
-  if (nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE && nav.nextM > 0.0) {
-    act2 = voiceActionClip(nav.nextKind, nav.nextCtx);
-    if (!act2) act2 = voiceTurnClip(nav.nextKind);
+  if (nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE && nav.nextM > 0.0 && nav.nextId != nav.turnId) {
+    if (nav.nextKind == NAV_STRAIGHT && nav.nextCtx == CTX_CROSS && voiceHasClip("c_cross"))
+      act2 = "c_cross";
+    else if (nav.nextKind == NAV_STRAIGHT && nav.nextCtx == CTX_MID && voiceHasClip("c_midpath"))
+      act2 = "c_midpath";
+    else {
+      act2 = voiceActionClip(nav.nextKind, nav.nextCtx);
+      if (!act2) act2 = voiceTurnClip(nav.nextKind);
+    }
     thenN = voiceThenClips(act2, nav.nextM, thenClips);
   }
+  // Do not say "Cross the road, then cross the road" for a dual carriageway:
+  // the second road gets its own prompt when the route reaches it.
+  if (act && act2 && !strcmp(act, "c_cross") && !strcmp(act2, "c_cross")) thenN = 0;
   bool then = thenN > 0;
   double advD = voiceAdvanceM();
   bool isPathClip = strncmp(act, "c_path_", 7) == 0;
@@ -6350,6 +6552,7 @@ static void drawDirView() {
   else if (nav.ctx == CTX_CROSS) msg = "Cross road";
   else if (nav.kind == NAV_STRAIGHT && nav.ctx == CTX_ENTER_PATH) msg = "Take footpath";
   else if (nav.kind == NAV_STRAIGHT && nav.ctx == CTX_TO_ROAD) msg = "Path to road";
+  else if (nav.kind == NAV_STRAIGHT && nav.ctx == CTX_MID) msg = "Middle footpath";
   uint16_t iconCol = (nav.kind == NAV_ARRIVE) ? C_HOME : (nav.kind == NAV_STRAIGHT ? fg : accent);
   uint16_t msgCol = (nav.kind == NAV_ARRIVE) ? C_HOME : (nav.kind == NAV_STRAIGHT ? fg : accent);
 
@@ -6402,7 +6605,7 @@ static void drawDirView() {
     // Garmin-style preview of the turn after the next one.
     char d2[20];
     fmtDist((float)(nav.nextM / 1000.0), d2);
-    snprintf(lb, sizeof(lb), "then %s %s", navShortName(nav.nextKind), d2);
+    snprintf(lb, sizeof(lb), "then %s %s", navNextName(nav), d2);
     view.setTextColor(darkNow ? H_CYAN : 0x041F);
   } else {
     fitText(view, pinName[0] ? pinName : "Destination", 156, lb, sizeof(lb));
@@ -6571,7 +6774,10 @@ static void drawBars() {
         case NAV_SHARP_R: tn = "Sharp R"; break;
         case NAV_UTURN: tn = "U-turn"; break;
         case NAV_ARRIVE: tn = destSide < 0 ? "Dest left" : (destSide > 0 ? "Dest right" : "Arrive"); break;
-        default: tn = "Straight"; break;
+        default:
+          tn = nav.ctx == CTX_CROSS ? "Cross" : (nav.ctx == CTX_MID ? "Mid path" :
+               (nav.ctx == CTX_ENTER_PATH ? "Path" : (nav.ctx == CTX_TO_ROAD ? "To road" : "Straight")));
+          break;
       }
       char td[20], rd[20];
       if (nav.kind == NAV_ARRIVE) td[0] = 0;
@@ -6581,8 +6787,8 @@ static void drawBars() {
       botBar.setTextColor(activeRouteIsStreet ? 0x07E0 : C_WARN);
       char line[128], out[128];
       if (nav.nextKind > NAV_NONE && nav.nextKind < NAV_ARRIVE) {
-        if (nav.kind == NAV_ARRIVE) snprintf(line, sizeof(line), "%s  then %s  %s", tn, navShortName(nav.nextKind), rd);
-        else snprintf(line, sizeof(line), "%s %s  then %s  %s", tn, td, navShortName(nav.nextKind), rd);
+        if (nav.kind == NAV_ARRIVE) snprintf(line, sizeof(line), "%s  then %s  %s", tn, navNextName(nav), rd);
+        else snprintf(line, sizeof(line), "%s %s  then %s  %s", tn, td, navNextName(nav), rd);
       } else if (nav.kind == NAV_ARRIVE) snprintf(line, sizeof(line), "%s  left %s", tn, rd);
       else snprintf(line, sizeof(line), "%s %s  left %s", tn, td, rd);
       fitText(botBar, line, availW, out, sizeof(out));

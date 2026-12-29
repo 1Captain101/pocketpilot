@@ -74,6 +74,18 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 
 ---
 
+## What's new in v1.1.2
+
+**Faster. Sharper. More accurate.** The route engine now finds the way quicker, cuts out odd detours, and reads the real streets better. Walk, Cycle and Drive all get a cleaner line and guidance that agrees with the map.
+
+- **Faster routes that make sense.** A smarter route search finds the best way sooner, and tighter street choices remove long detours in Walk, Cycle and Drive.
+- **More accurate on the ground.** The router now reads road crossings and footpath forks properly. It spots a road that truly crosses your path, ignores side-road mouths, and keeps you on the right side of the street.
+- **"Take the middle footpath."** At a path fork with a path on each side, O-NAV names the middle path instead of guessing left or right.
+- **Guidance that stays glued to the map.** Crossings and the turns just after them are chained together. The voice, arrow and screen agree. No wrong-side turn at a crossing.
+- **Smoother walking routes.** Footways and paths are still preferred, but not at the cost of a long way round. The route stays direct and follows the way you would walk.
+- **Refreshed voice pack (223 clips).** A new clip names the middle footpath, and the spoken prompts stay in step with the screen.
+- **Routing fixes under the hood.** Cleaner route joins, fresh road-class data on every search, and a better class check on cleanup. Fewer strange corners, more trust in every turn.
+
 ## What's new in v1.1.1
 
 - **Walk routes stay on pavements and footways.** Footways and paths are preferred over road centres in Walk mode.
