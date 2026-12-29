@@ -128,7 +128,7 @@ Then click **Upload**. The entry will show **Pending** until M5Stack approves it
 
 ## 4. If an entry already exists
 
-If the O-NAV or O-NAV-Sync entry is already public from an earlier version, add a new version to it: open your account menu, then **Developer → My firmware**, open the entry, and add version `v1.1.2` with the new `O-NAV-merged.bin` (or `O-NAV-Sync-merged.bin`) and the same cover and description.
+If an entry is already public from an earlier version, open your account menu, then **Developer → My firmware**, open the entry, and add a new version. For v1.1.3, update the **O-NAV-Sync** entry only with version `v1.1.3` and the new `O-NAV-Sync-merged.bin`. The main O-NAV entry stays at `v1.1.2`; the main O-NAV files are unchanged.
 
 ## 5. After upload
 
@@ -163,8 +163,8 @@ WebBurner entries hold one app each. O-NAV-Sync is a separate app, so make a new
 
 | File | Root path | Download link |
 |---|---|---|
-| Firmware package | `/O-NAV-Sync-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/O-NAV-Sync-merged.bin |
-| Cover image | `/m5burner-cover-sync.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.2/m5burner-cover-sync.png |
+| Firmware package | `/O-NAV-Sync-merged.bin` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.3/O-NAV-Sync-merged.bin |
+| Cover image | `/m5burner-cover-sync.png` | https://github.com/1Captain101/pocketpilot/releases/download/v1.1.3/m5burner-cover-sync.png |
 
 ## Fields
 
@@ -185,6 +185,7 @@ O-NAV-Sync is the companion app for O-NAVIGATION PocketPilot. It downloads map t
 
 - 2.4 GHz WiFi setup with network scan
 - Choose the centre: O-NAV Sync point, GPS location, or type a latitude and longitude
+- Delete saved presets and the Map app point from the area list: press **Del** twice
 - Map tiles: 1–20 km radius, zoom Z14–Z19. Default: 5 km, Z17
 - Places for search and Near me: 1–10 km
 - Roads for routing: 1–3 km for detailed streets, 10 km for main roads
@@ -207,7 +208,7 @@ Map data is not included. O-NAV-Sync downloads only the area you choose. O-NAV d
 
 **Version**
 ```
-v1.1.1
+v1.1.3
 ```
 
 **Project Link**
@@ -217,7 +218,7 @@ https://github.com/1Captain101/pocketpilot
 
 **Version description**
 ```
-Version 1.1.1: 5 km and 10 km places downloads now save (a full place list no longer counts as an error), areas you already downloaded are skipped instead of fetched again (tiles, places, and roads), and the bottom key hints are no longer cut off.
+Version 1.1.3: delete saved points from the Sync place list. Highlight a preset or the Map app point, then press Del twice to remove it from the SD card. The main O-NAV app is unchanged from v1.1.2.
 ```
 
 **Firmware package:** choose `O-NAV-Sync-merged.bin`. Use `0x0` if it asks for an address.

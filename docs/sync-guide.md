@@ -57,6 +57,9 @@ If the password fails, check the password and make sure the network is **2.4 GHz
    - **Use my location (GPS):** uses the GNSS cap. Put the Cardputer near a window or outside and wait for **GPS fix found**. Press `Enter` to use it.
    - **A preset place:** each preset you saved in O-NAV (crosshair **Enter → Save preset**, then type a name). O-NAV writes them to `/map/presets.txt`. Names follow any rename you make on the O-NAV **Saved & Recent** page. Older O-NAV builds save presets only in `/map/saved.txt`; Sync reads that too.
    - **Type lat, lon:** type latitude, press `Enter`, type longitude, press `Enter`. Use digits, `-`, and `.` only.
+
+To delete a saved point from this list, pick the preset (or **Map app point**) with `;` and `.`, then press `Del` twice. Sync removes it from `/map/presets.txt` and `/map/saved.txt`, or deletes `/map/sync_point.txt` for the **Map app point**. Restart O-NAV after you delete a point so it reloads the saved list.
+
 3. On **Area & zoom**, choose the size and detail:
    - `;` and `.` choose the row: **Radius** or **Max Z**.
    - `,` and `/` change the value.

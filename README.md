@@ -74,6 +74,11 @@ Posters 6–8 put the real O-NAV screen pixels into a rendered Cardputer ADV bod
 
 ---
 
+## What's new in v1.1.3
+
+- **Delete saved points from O-NAV-Sync.** The Sync place picker now lets you remove old presets and the **Map app point**. Highlight the point, press **Del** twice, and Sync removes it from `/map/presets.txt` and `/map/saved.txt` (or `/map/sync_point.txt` for the Map app point). Restart O-NAV to reload the saved list.
+- **O-NAV app unchanged.** The main O-NAV firmware and `voice.pak` are the same as v1.1.2. Update `O-NAV-Sync.bin` only.
+
 ## What's new in v1.1.2
 
 **Faster. Sharper. More accurate.** The route engine now finds the way quicker, cuts out odd detours, and reads the real streets better. Walk, Cycle and Drive all get a cleaner line and guidance that agrees with the map.
@@ -193,7 +198,7 @@ Sync is a small firmware that runs on the Cardputer. It saves the map files to t
 2. On the Cardputer: **Launcher → SD → `O-NAV-Sync.bin` → Install**.
 3. Start **O-NAV Sync**.
 4. Press **4** for **WiFi setup**. Scan, pick your 2.4 GHz network, type the password, and connect.
-5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (the Sync point saved from the O-NAV map card), **Use my location (GPS)**, a saved preset from O-NAV, or **Type lat, lon**. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
+5. Press **1** for **Map tiles**. Pick the centre: **Map app point** (the Sync point saved from the O-NAV map card), **Use my location (GPS)**, a saved preset from O-NAV, or **Type lat, lon**. To remove an old saved point from that list, highlight it and press **Del** twice. Choose a radius (1–20 km) and a max zoom (14–19). Defaults are 5 km and Z17. Press **Enter** to download.
 6. Press **2** for **Places for an area**. Choose 1–10 km around your centre. This fills search and Near me.
 7. Press **3** for **Roads for an area**. For walking, use **1 km** or **3 km** to get detailed streets, footpaths and park paths. **10 km** saves main roads only. Press **Enter** to download. Roads are needed for routing and voice prompts.
 8. Wait for the "saved" message. Press **Enter** or **Tab** to go back.

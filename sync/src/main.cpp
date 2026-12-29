@@ -53,6 +53,8 @@ static const int MAX_PRESETS = 24;
 static Preset presets[MAX_PRESETS];
 static int presetCount = 0;
 static int placeSel = 0;
+static int placeDelIdx = -1;
+static uint32_t placeDelMs = 0;
 // Point saved by the O-NAV app (key P): /map/sync_point.txt, "lat lon name"
 static bool syncPtOk = false;
 static double syncPtLat = 0, syncPtLon = 0;
@@ -206,6 +208,50 @@ static void loadPresets() {
       g.close();
     }
   }
+}
+
+// Remove one saved point line from a file. Handles both the O-NAV preset
+// format (P lat lon zoom name) and the older saved.txt format (lat lon name).
+static bool removeSavedPointLine(const char *path, double lat, double lon, const char *name) {
+  File f = SD.open(path, FILE_READ);
+  if (!f) return false;
+  String tmp = String(path) + ".tmp";
+  SD.remove(tmp.c_str());
+  File o = SD.open(tmp.c_str(), FILE_WRITE);
+  if (!o) { f.close(); return false; }
+  bool removed = false;
+  while (f.available()) {
+    String raw = f.readStringUntil('\n');
+    String l = raw;
+    l.trim();
+    bool match = false;
+    if (!removed && l.length() && l[0] != '#') {
+      double a = 0, b = 0;
+      char nm[40] = "";
+      bool parsed = false;
+      if (l[0] == 'P') {
+        int z = 0;
+        parsed = sscanf(l.c_str(), "P %lf %lf %d %39[^\n]", &a, &b, &z, nm) >= 4;
+      } else {
+        int pos = 0;
+        if (sscanf(l.c_str(), "%lf %lf %n", &a, &b, &pos) >= 2) {
+          if (pos > 0 && l[pos]) { strncpy(nm, l.c_str() + pos, sizeof(nm) - 1); nm[sizeof(nm) - 1] = 0; }
+          parsed = true;
+        }
+      }
+      if (parsed) {
+        bool nameOk = nm[0] ? strcmp(nm, name) == 0 : strcmp(name, "Preset") == 0;
+        match = fabs(a - lat) < 1e-4 && fabs(b - lon) < 1e-4 && nameOk;
+      }
+    }
+    if (match) removed = true;
+    else o.println(raw);
+  }
+  f.close();
+  o.close();
+  if (!removed) { SD.remove(tmp.c_str()); return false; }
+  SD.remove(path);
+  return SD.rename(tmp.c_str(), path);
 }
 
 static void loadSyncPoint() {
@@ -1168,7 +1214,10 @@ static void drawPlace() {
   d.setCursor(SCR_W - d.textWidth(pg) - 10, 6);
   d.print(pg);
   d.setFont(&fonts::efontCN_12);
-  hintLine("; . select   Enter ok   Tab back");
+  if (placeDelIdx == placeSel && millis() - placeDelMs < 3000)
+    hintLine("Press Del again to delete");
+  else
+    hintLine("; . select  Enter  Del:del  Tab:back");
 }
 
 static void drawGps() {
@@ -1467,6 +1516,7 @@ static void render() {
 static void openHomeItem(int i) {
   homeSel = i;
   loadSyncPoint();
+  placeDelIdx = -1;
   if (i == 0) {
     placeSel = 0;
     jobMode = 0;
@@ -1522,6 +1572,7 @@ static void handleKeys() {
   if (state == ST_PLACE) {
     int total = placeTotal();
     if ((tab || enter) && !repeat) {
+      placeDelIdx = -1;
       if (enter && syncPtOk && placeSel == 0) {
         jobLat = syncPtLat;
         jobLon = syncPtLon;
@@ -1549,9 +1600,38 @@ static void handleKeys() {
       dirty = true;
       return;
     }
+    if (del && !repeat) {
+      bool isMapPt = syncPtOk && placeSel == 0;
+      bool isPreset = placeSel > placeGpsIdx() && placeSel <= placeGpsIdx() + presetCount;
+      if (isMapPt || isPreset) {
+        if (placeDelIdx == placeSel && millis() - placeDelMs < 3000) {
+          if (isMapPt) {
+            SD.remove("/map/sync_point.txt");
+            removeSavedPointLine("/map/saved.txt", syncPtLat, syncPtLon, "Sync point");
+          } else {
+            int pi = placeSel - placeGpsIdx() - 1;
+            double la = presets[pi].lat, lo = presets[pi].lon;
+            char nm[40];
+            snprintf(nm, sizeof(nm), "%s", presets[pi].name);
+            removeSavedPointLine("/map/presets.txt", la, lo, nm);
+            removeSavedPointLine("/map/saved.txt", la, lo, nm);
+          }
+          loadSyncPoint();
+          loadPresets();
+          int nt = placeTotal();
+          if (placeSel >= nt) placeSel = nt - 1;
+          if (placeSel < 0) placeSel = 0;
+        } else {
+          placeDelIdx = placeSel;
+          placeDelMs = millis();
+        }
+      }
+      dirty = true;
+      return;
+    }
     for (char c : w) {
-      if (c == ';' && placeSel > 0) placeSel--;
-      else if (c == '.' && placeSel < total - 1) placeSel++;
+      if (c == ';' && placeSel > 0) { placeSel--; placeDelIdx = -1; }
+      else if (c == '.' && placeSel < total - 1) { placeSel++; placeDelIdx = -1; }
     }
     dirty = true;
     return;
